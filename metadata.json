@@ -1,0 +1,8 @@
+{
+  "name": "HallEase",
+  "description": "HallEase — Community Hall Booking Management System built in C, Mongoose, SQLite, HTML5, CSS3, and JavaScript.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
