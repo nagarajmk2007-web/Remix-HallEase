@@ -1,5 +1,5 @@
 CC      := gcc
-CFLAGS  := -std=c11 -O2 -D_POSIX_C_SOURCE=200809L -Ibackend/include -Ibackend/vendor
+CFLAGS  := -std=c11 -O2 -D_POSIX_C_SOURCE=200809L -DMG_MAX_RECV_SIZE=67108864UL -Ibackend/include -Ibackend/vendor
 WARN    := -Wall -Wextra -Werror
 VWARN   := -Wno-unused-parameter -Wno-sign-compare
 LDFLAGS := -lpthread -ldl -lm
@@ -24,13 +24,13 @@ TEST_BIN := build/test_suite
 all: $(TARGET)
 
 build:
-	@mkdir -p build data
+	@mkdir -p build data/uploads/halls
 
 build/sqlite3.o: backend/vendor/sqlite3.c | build
-	$(CC) -O2 -DSQLITE_THREADSAFE=1 -c $< -o $@
+	$(CC) -O0 -DSQLITE_THREADSAFE=1 -c $< -o $@
 
 build/mongoose.o: backend/vendor/mongoose.c | build
-	$(CC) -std=gnu11 -O2 -Ibackend/include -Ibackend/vendor $(VWARN) -c $< -o $@
+	$(CC) -std=gnu11 -O1 -DMG_MAX_RECV_SIZE=67108864UL -Ibackend/include -Ibackend/vendor $(VWARN) -c $< -o $@
 
 HEADERS := $(wildcard backend/include/*.h)
 

@@ -1,9 +1,16 @@
 import type {
   AdminProfile,
+  AvailabilityQuote,
   Booking,
   CalendarData,
   DashboardStats,
+  EmergencySettings,
   Hall,
+  HallFilterOptions,
+  HallPhoto,
+  HallSearchParams,
+  HallSearchResponse,
+  HallSuggestion,
   Maintenance,
   MaintenanceStatus,
   User,
@@ -19,15 +26,26 @@ export function getAuthToken(): string | null {
   return authToken;
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    'X-Requested-With': 'HallEase-SPA',
   };
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
-  const opts: RequestInit = { method, headers };
-  if (body !== undefined && body !== null) {
+  const opts: RequestInit = { method, headers, credentials: 'same-origin' };
+  if (body instanceof FormData) {
+    opts.body = body;
+  } else if (body !== undefined && body !== null) {
     headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   } else if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
@@ -44,7 +62,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   if (!res.ok) {
     const msg = typeof data.error === 'string' ? data.error : `Request failed (${res.status})`;
-    throw new Error(msg);
+    throw new ApiError(msg, res.status);
   }
   return data as T;
 }
@@ -76,21 +94,90 @@ export const HallEaseAPI = {
   login: (payload: { email: string; password: string }) =>
     request<{ token: string; user: User }>('POST', '/api/auth/login', payload),
   logout: () => request<{ ok: boolean }>('POST', '/api/auth/logout'),
+  getMe: () => request<{ user: User }>('GET', '/api/auth/me'),
+  updateProfile: (payload: { full_name: string; phone: string; organization: string }) =>
+    request<{ user: User }>('PUT', '/api/auth/profile', payload),
 
   listHalls: (filters?: Record<string, string | number | undefined>) =>
     request<{ halls: Hall[] }>('GET', `/api/halls${buildQuery(filters)}`),
+  searchHalls: (params: Partial<HallSearchParams>) =>
+    request<HallSearchResponse>(
+      'GET',
+      `/api/halls/search${buildQuery({
+        q: params.q,
+        state: params.state,
+        district: params.district,
+        city: params.city,
+        village: params.village,
+        pin_code: params.pin_code,
+        min_price: params.min_price,
+        max_price: params.max_price,
+        min_capacity: params.min_capacity,
+        max_capacity: params.max_capacity,
+        capacity_category: params.capacity_category,
+        facilities:
+          params.facilities && params.facilities.length > 0
+            ? params.facilities.join(',')
+            : undefined,
+        event_date: params.event_date,
+        available_only: params.available_only ? 'true' : undefined,
+        sort: params.sort && params.sort !== 'default' ? params.sort : undefined,
+        page: params.page,
+        limit: params.limit,
+      })}`
+    ),
+  getSearchSuggestions: (q: string, limit = 8) =>
+    request<{ suggestions: HallSuggestion[] }>(
+      'GET',
+      `/api/halls/suggestions${buildQuery({ q, limit })}`
+    ),
+  getFilterOptions: () => request<HallFilterOptions>('GET', '/api/halls/filter-options'),
+  getHallDetails: (id: number) =>
+    request<{ hall: Hall; photos: HallPhoto[] }>('GET', `/api/halls/${encodeURIComponent(id)}`),
   getHallCalendar: (id: number, month: string) =>
     request<CalendarData>('GET', `/api/halls/${encodeURIComponent(id)}/calendar${buildQuery({ month })}`),
   checkAvailability: (id: number, date: string, start: string, end: string) =>
-    request<{ available: boolean; reason: string }>(
+    request<AvailabilityQuote>(
       'GET',
       `/api/halls/${encodeURIComponent(id)}/availability${buildQuery({ date, start, end })}`
     ),
   createHall: (payload: Partial<Hall>) => request<{ hall: Hall }>('POST', '/api/halls', payload),
   updateHall: (id: number, payload: Partial<Hall>) =>
     request<{ hall: Hall }>('PUT', `/api/halls/${encodeURIComponent(id)}`, payload),
+  updateHallLocation: (id: number, payload: Partial<Hall>) =>
+    request<{ hall: Hall }>('PUT', `/api/halls/${encodeURIComponent(id)}/location`, payload),
   deleteHall: (id: number) => request<{ ok: boolean }>('DELETE', `/api/halls/${encodeURIComponent(id)}`),
 
+  getHallPhotos: (hallId: number) =>
+    request<{ hall: Hall; photos: HallPhoto[] }>(
+      'GET',
+      `/api/halls/${encodeURIComponent(hallId)}/photos`
+    ),
+  uploadHallPhotos: (hallId: number, formData: FormData) =>
+    request<{ uploaded: HallPhoto[]; hall: Hall; photos: HallPhoto[] }>(
+      'POST',
+      `/api/halls/${encodeURIComponent(hallId)}/photos`,
+      formData
+    ),
+  replaceHallPhoto: (hallId: number, photoId: number, formData: FormData) =>
+    request<{ photo: HallPhoto; hall: Hall; photos: HallPhoto[] }>(
+      'POST',
+      `/api/halls/${encodeURIComponent(hallId)}/photos/${encodeURIComponent(photoId)}/replace`,
+      formData
+    ),
+  setCoverPhoto: (hallId: number, photoId: number) =>
+    request<{ photo: HallPhoto; hall: Hall; photos: HallPhoto[] }>(
+      'POST',
+      `/api/halls/${encodeURIComponent(hallId)}/photos/${encodeURIComponent(photoId)}/cover`
+    ),
+  deleteHallPhoto: (hallId: number, photoId: number) =>
+    request<{ ok: boolean; hall: Hall; photos: HallPhoto[] }>(
+      'DELETE',
+      `/api/halls/${encodeURIComponent(hallId)}/photos/${encodeURIComponent(photoId)}`
+    ),
+
+  getEmergencySettings: () =>
+    request<{ settings: EmergencySettings }>('GET', '/api/emergency-settings'),
   createBooking: (payload: {
     hall_id: number;
     event_title: string;
@@ -100,6 +187,7 @@ export const HallEaseAPI = {
     start_time: string;
     end_time: string;
     notes: string;
+    emergency_acknowledged?: boolean;
   }) => request<{ booking: Booking }>('POST', '/api/bookings', payload),
   myBookings: (status?: string) =>
     request<{ bookings: Booking[] }>('GET', `/api/bookings/my${buildQuery({ status })}`),
@@ -107,8 +195,14 @@ export const HallEaseAPI = {
     request<{ booking: Booking }>('POST', `/api/bookings/${encodeURIComponent(id)}/cancel`),
 
   adminDashboard: () =>
-    request<{ stats: DashboardStats; admin_profile: AdminProfile }>('GET', '/api/admin/dashboard'),
-  adminBookings: (filters?: { status?: string; hall_id?: number }) =>
+    request<{
+      stats: DashboardStats;
+      admin_profile: AdminProfile;
+      emergency_settings: EmergencySettings;
+    }>('GET', '/api/admin/dashboard'),
+  adminUpdateEmergencySettings: (payload: { is_enabled: boolean; emergency_charge: number }) =>
+    request<{ settings: EmergencySettings }>('PUT', '/api/admin/emergency-settings', payload),
+  adminBookings: (filters?: { status?: string; hall_id?: number; emergency?: 'only' | 'normal' | '' }) =>
     request<{ bookings: Booking[] }>('GET', `/api/admin/bookings${buildQuery(filters)}`),
   adminDecideBooking: (id: number, payload: { status: 'Approved' | 'Rejected'; admin_remarks: string }) =>
     request<{ booking: Booking }>('POST', `/api/admin/bookings/${encodeURIComponent(id)}/decide`, payload),

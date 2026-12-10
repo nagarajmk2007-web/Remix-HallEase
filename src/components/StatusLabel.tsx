@@ -13,6 +13,7 @@ const STYLE_MAP: Record<string, string> = {
   rejected: 'text-red-700 bg-red-50',
   'in progress': 'text-red-700 bg-red-50',
   inactive: 'text-red-700 bg-red-50',
+  'emergency booking': 'text-amber-800 bg-amber-100 border border-amber-300',
   cancelled: 'text-slate-600 bg-slate-100',
 };
 

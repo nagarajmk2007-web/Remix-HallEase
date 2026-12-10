@@ -22,12 +22,14 @@
 
 int main(void) {
     const char *test_db = "build/test_hallease.db";
+    const char *test_uploads = "build/test_uploads";
     unlink(test_db);
+    (void)system("rm -rf build/test_uploads");
 
     sqlite3 *db = NULL;
     ASSERT_TRUE(he_db_init(&db, test_db), "SQLite DB initialization should succeed");
 
-    printf("[1/6] Testing PBKDF2-HMAC-SHA256 password hashing & validators...\n");
+    printf("[1/7] Testing PBKDF2-HMAC-SHA256 password hashing & validators...\n");
     char hash[HE_MAX_HASH];
     ASSERT_TRUE(he_hash_password("SecurePass#2026", hash, sizeof(hash)), "Hash generation succeeds");
     ASSERT_TRUE(he_verify_password("SecurePass#2026", hash), "Correct password verifies");
@@ -39,13 +41,13 @@ int main(void) {
     ASSERT_TRUE(he_validate_time("14:30"), "Valid time passes");
     ASSERT_TRUE(!he_validate_time("25:00"), "Invalid hour rejected");
 
-    printf("[2/6] Testing initial admin claim, user registration & session tokens...\n");
+    printf("[2/7] Testing initial admin claim, user registration & session tokens...\n");
     bool has_admin = true;
     ASSERT_TRUE(he_users_has_admin(db, &has_admin) && !has_admin, "Initially no admin exists");
 
     char admin_tok[HE_MAX_TOKEN] = {0}, err[256] = {0};
     HeUser admin_user;
-    int rc = he_users_setup_initial_admin(db, "Civic Admin", "admin@hallease.local", "+1-555-0001",
+    int rc = he_users_setup_initial_admin(db, "Civic Admin", "admin@hallease.local", "+91-80-2200-0001",
                                           "AdminSecret#99", admin_tok, sizeof(admin_tok),
                                           &admin_user, err, sizeof(err));
     ASSERT_TRUE(rc == 201, "Initial admin bootstrap succeeds");
@@ -58,75 +60,136 @@ int main(void) {
 
     char user_tok[HE_MAX_TOKEN] = {0};
     HeUser member;
-    rc = he_users_register(db, "Maya Lin", "maya@neighborhood.org", "+1-555-0199", "Arts Guild",
+    rc = he_users_register(db, "Maya Lin", "maya@neighborhood.org", "+91-98450-01999", "Arts Guild",
                            "MemberPass123", user_tok, sizeof(user_tok), &member, err, sizeof(err));
     ASSERT_TRUE(rc == 201, "Member registration succeeds");
     HeUser verified;
     ASSERT_TRUE(he_users_verify_token(db, user_tok, &verified) && verified.id == member.id,
                 "Bearer token verifies user identity");
 
-    printf("[3/6] Testing hall management CRUD & search...\n");
+    HeUser updated_prof;
+    rc = he_users_update_profile(db, member.id, "Maya Lin-Rao", "+91-98450-88888",
+                                 "Civic Chorus", &updated_prof, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strcmp(updated_prof.full_name, "Maya Lin-Rao") == 0 &&
+                strcmp(updated_prof.organization, "Civic Chorus") == 0,
+                "Authenticated user profile update persists in SQLite");
+
+    printf("[3/7] Testing hall management CRUD, structured location & search...\n");
     HeHall new_hall;
     memset(&new_hall, 0, sizeof(new_hall));
     he_strlcpy(new_hall.name, "Riverfront Studio Annex", sizeof(new_hall.name));
     he_strlcpy(new_hall.location, "Riverfront District", sizeof(new_hall.location));
+    he_strlcpy(new_hall.full_address, "42 Cauvery Bank Road", sizeof(new_hall.full_address));
+    he_strlcpy(new_hall.village_or_town, "Srirangapatna", sizeof(new_hall.village_or_town));
+    he_strlcpy(new_hall.city, "Srirangapatna", sizeof(new_hall.city));
+    he_strlcpy(new_hall.district, "Mandya", sizeof(new_hall.district));
+    he_strlcpy(new_hall.state, "Karnataka", sizeof(new_hall.state));
+    he_strlcpy(new_hall.pin_code, "571438", sizeof(new_hall.pin_code));
     new_hall.capacity = 90;
     new_hall.price_per_hour = 85.0;
-    new_hall.latitude = 45.520200;
-    new_hall.longitude = -122.674200;
+    new_hall.price_per_day = 650.0;
+    new_hall.latitude = 12.423700;
+    new_hall.longitude = 76.682900;
     he_strlcpy(new_hall.description, "Intimate riverfront meeting annex.", sizeof(new_hall.description));
     he_strlcpy(new_hall.facilities, "Projector, Wi-Fi, Kitchenette", sizeof(new_hall.facilities));
+    he_strlcpy(new_hall.contact_name, "Karthik Rao", sizeof(new_hall.contact_name));
+    he_strlcpy(new_hall.contact_phone, "+91-98450-99887", sizeof(new_hall.contact_phone));
+    he_strlcpy(new_hall.contact_email, "riverfront@hallease.org", sizeof(new_hall.contact_email));
     he_strlcpy(new_hall.status, "Available", sizeof(new_hall.status));
 
     HeHall created_hall;
     rc = he_halls_create(db, &new_hall, &created_hall, err, sizeof(err));
     ASSERT_TRUE(rc == 201 && created_hall.id > 0, "Hall creation succeeds");
-    ASSERT_TRUE(created_hall.latitude > 45.5 && created_hall.longitude < -122.6, "Hall coordinates persisted");
+    ASSERT_TRUE(created_hall.latitude > 12.0 && created_hall.longitude > 76.0, "Hall coordinates persisted");
+    ASSERT_TRUE(strcmp(created_hall.district, "Mandya") == 0 && strcmp(created_hall.pin_code, "571438") == 0,
+                "Structured location fields persisted");
+
+    HeHall loc_update = created_hall;
+    he_strlcpy(loc_update.village_or_town, "Paschimavahini", sizeof(loc_update.village_or_town));
+    loc_update.latitude = 12.425100;
+    loc_update.longitude = 76.684100;
+    HeHall updated_hall;
+    rc = he_halls_update_location(db, created_hall.id, &loc_update, &updated_hall, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strcmp(updated_hall.village_or_town, "Paschimavahini") == 0,
+                "Dedicated hall location update succeeds");
 
     HeStrBuf halls_json;
     he_strbuf_init(&halls_json, 1024);
-    ASSERT_TRUE(he_halls_list_json(db, "Riverfront", "", 50, 100.0, "Available", &halls_json),
-                "Hall search query succeeds");
+    ASSERT_TRUE(he_halls_list_json(db, "Mandya", "", 50, 100.0, "Available", &halls_json),
+                "Hall search by district succeeds");
     ASSERT_TRUE(strstr(halls_json.data, "Riverfront Studio Annex") != NULL, "Search returns new hall");
     he_strbuf_free(&halls_json);
 
-    printf("[4/6] Testing booking creation, server pricing & double-booking prevention...\n");
+    printf("[4/7] Testing hall photo validation, multi-upload, cover switching, replace & delete...\n");
+    const unsigned char bad_bytes[] = "NOT_AN_IMAGE_PAYLOAD";
+    char ext_out[16], mime_out[32];
+    ASSERT_TRUE(!he_photo_validate_image(bad_bytes, sizeof(bad_bytes) - 1, "test.png",
+                                         ext_out, sizeof(ext_out), mime_out, sizeof(mime_out),
+                                         err, sizeof(err)),
+                "Spoofed image content fails magic-byte check");
+
+    const unsigned char fake_png[] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'};
+    const unsigned char fake_jpg[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01};
+    const unsigned char fake_webp[] = {'R', 'I', 'F', 'F', 0x24, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '};
+
+    HeHallPhoto p1, p2, p3;
+    rc = he_hall_photos_add(db, test_uploads, created_hall.id, fake_png, sizeof(fake_png),
+                            "stage.png", "Stage View", 0, &p1, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && strncmp(p1.file_path, "/uploads/halls/", 15) == 0, "PNG photo upload stored cleanly");
+
+    rc = he_hall_photos_add(db, test_uploads, created_hall.id, fake_jpg, sizeof(fake_jpg),
+                            "seating.jpg", "Seating Layout", 1, &p2, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && p2.is_cover == 1, "JPG photo marked as cover photo");
+
+    HeHall after_cover;
+    ASSERT_TRUE(he_halls_get_by_id(db, created_hall.id, &after_cover) &&
+                strcmp(after_cover.image_url, p2.file_path) == 0,
+                "Halls.image_url synced to selected cover photo");
+
+    rc = he_hall_photos_replace(db, test_uploads, created_hall.id, p2.id, fake_webp, sizeof(fake_webp),
+                                "updated.webp", "Updated Cover", &p3, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strcmp(p3.mime_type, "image/webp") == 0 && p3.is_cover == 1,
+                "Photo replace updates file, MIME type & preserves cover flag");
+
+    rc = he_hall_photos_delete(db, test_uploads, created_hall.id, p3.id, err, sizeof(err));
+    ASSERT_TRUE(rc == 200, "Deleting cover photo succeeds");
+    ASSERT_TRUE(he_halls_get_by_id(db, created_hall.id, &after_cover) &&
+                strcmp(after_cover.image_url, p2.file_path) != 0,
+                "Cover automatically promoted to remaining photo on deletion");
+
+    printf("[5/7] Testing booking creation, server pricing & double-booking prevention...\n");
     HeBooking b1;
     rc = he_bookings_create(db, member.id, created_hall.id, "Neighborhood Design Meetup",
                             "Workshop", 60, "2026-12-22", "10:00", "13:00",
                             "Need chairs in U-shape.", &b1, err, sizeof(err));
     ASSERT_TRUE(rc == 201, "First booking succeeds");
-    ASSERT_TRUE(b1.total_price == 255.0, "Server calculates 3 hours * $85 = $255");
+    ASSERT_TRUE(b1.total_price == 255.0, "Server calculates 3 hours * 85 = 255");
 
-    /* Overlapping slot on same hall & date must fail with 409 */
     HeBooking b_conflict;
     rc = he_bookings_create(db, member.id, created_hall.id, "Overlapping Session",
                             "Meeting", 30, "2026-12-22", "12:00", "15:00",
                             "", &b_conflict, err, sizeof(err));
     ASSERT_TRUE(rc == 409, "Overlapping booking rejected with 409 Conflict");
 
-    /* Adjacent non-overlapping slot must succeed */
     HeBooking b2;
     rc = he_bookings_create(db, member.id, created_hall.id, "Afternoon Book Club",
                             "Community Gathering", 40, "2026-12-22", "13:00", "15:00",
                             "", &b2, err, sizeof(err));
     ASSERT_TRUE(rc == 201, "Adjacent non-overlapping slot succeeds");
 
-    printf("[5/6] Testing admin approval, confirmation codes & maintenance blocking...\n");
+    printf("[6/7] Testing admin approval, confirmation codes & maintenance blocking...\n");
     HeBooking b1_approved;
     rc = he_bookings_admin_decide(db, b1.id, "Approved", "Approved for morning slot.",
                                   &b1_approved, err, sizeof(err));
     ASSERT_TRUE(rc == 200 && strcmp(b1_approved.status, "Approved") == 0, "Booking approved");
     ASSERT_TRUE(strncmp(b1_approved.confirmation_code, "CONF-", 5) == 0, "Confirmation code issued");
 
-    /* Scheduling maintenance on same day as Approved booking must fail with 409 */
     HeMaintenance m_conflict;
     rc = he_maintenance_create(db, created_hall.id, "Floor Waxing", "Annual waxing",
                                "2026-12-22", "2026-12-23", admin_user.id,
                                &m_conflict, err, sizeof(err));
     ASSERT_TRUE(rc == 409, "Maintenance overlapping approved booking rejected");
 
-    /* Scheduling maintenance on clear dates succeeds and blocks bookings on those dates */
     HeMaintenance m_ok;
     rc = he_maintenance_create(db, created_hall.id, "Lighting Upgrade", "LED retrofit",
                                "2026-12-26", "2026-12-27", admin_user.id,
@@ -138,7 +201,7 @@ int main(void) {
                             "", &b_conflict, err, sizeof(err));
     ASSERT_TRUE(rc == 409, "Booking during scheduled maintenance rejected with 409");
 
-    printf("[6/6] Testing cancellation, logout & admin dashboard stats...\n");
+    printf("[7/8] Testing cancellation, logout & admin dashboard stats...\n");
     HeBooking b2_cancelled;
     rc = he_bookings_cancel(db, b2.id, member.id, false, &b2_cancelled, err, sizeof(err));
     ASSERT_TRUE(rc == 200 && strcmp(b2_cancelled.status, "Cancelled") == 0, "Owner cancellation succeeds");
@@ -151,8 +214,220 @@ int main(void) {
     ASSERT_TRUE(he_users_logout(db, user_tok), "Logout revokes session token");
     ASSERT_TRUE(!he_users_verify_token(db, user_tok, &verified), "Revoked token no longer valid");
 
+    printf("[8/8] Testing smart search, multi-filters, sorting, date/maintenance availability & suggestions...\n");
+    HeHallSearchParams sp;
+    HeStrBuf sjson;
+    he_strbuf_init(&sjson, 2048);
+
+    /* Search by hall name with irregular spaces & mixed case */
+    memset(&sp, 0, sizeof(sp));
+    he_strlcpy(sp.query, "   rIvErFrOnT    aNnEx  ", sizeof(sp.query));
+    sp.page = 1; sp.limit = 6;
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(sjson.data, "Riverfront Studio Annex") != NULL &&
+                strstr(sjson.data, "\"total\":1") != NULL,
+                "Case-insensitive partial search with space normalization matches hall name");
+
+    /* Search by village & district + PIN code */
+    he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
+    memset(&sp, 0, sizeof(sp));
+    he_strlcpy(sp.village, "Paschimavahini", sizeof(sp.village));
+    he_strlcpy(sp.district, "Mandya", sizeof(sp.district));
+    he_strlcpy(sp.pin_code, "571438", sizeof(sp.pin_code));
+    sp.page = 1; sp.limit = 6;
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(sjson.data, "Riverfront Studio Annex") != NULL,
+                "Search by village, district, and PIN code returns hall");
+
+    /* Filter by daily price range & seating capacity + facilities */
+    he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
+    memset(&sp, 0, sizeof(sp));
+    sp.min_price = 6000.0;
+    sp.max_price = 15000.0;
+    sp.min_capacity = 200;
+    he_strlcpy(sp.capacity_category, "large", sizeof(sp.capacity_category));
+    he_strlcpy(sp.facilities, "Air Conditioning,Parking,Stage,Wi-Fi", sizeof(sp.facilities));
+    he_strlcpy(sp.sort, "price_asc", sizeof(sp.sort));
+    sp.page = 1; sp.limit = 6;
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(sjson.data, "Grand Civic Auditorium") != NULL &&
+                strstr(sjson.data, "Riverfront Studio Annex") == NULL,
+                "Combined price + large capacity + multi-facility search returns matching venues");
+
+    /* Event date availability check: 2026-12-22 has approved booking b1 on created_hall */
+    he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
+    memset(&sp, 0, sizeof(sp));
+    he_strlcpy(sp.query, "Riverfront", sizeof(sp.query));
+    he_strlcpy(sp.event_date, "2026-12-22", sizeof(sp.event_date));
+    sp.page = 1; sp.limit = 6;
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(sjson.data, "\"total\":0") != NULL,
+                "Search by event_date excludes hall with existing approved booking");
+
+    /* Event date maintenance check: 2026-12-26 has Scheduled maintenance m_ok on created_hall */
+    he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
+    he_strlcpy(sp.event_date, "2026-12-26", sizeof(sp.event_date));
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(sjson.data, "\"total\":0") != NULL,
+                "Search by event_date excludes hall with scheduled maintenance");
+
+    /* Clear date 2026-12-29 makes created_hall available again */
+    he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
+    he_strlcpy(sp.event_date, "2026-12-29", sizeof(sp.event_date));
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(sjson.data, "Riverfront Studio Annex") != NULL,
+                "Search by open event_date returns available hall");
+
+    /* Pagination verification (limit=2 out of 6 halls -> total_pages=3) */
+    he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
+    memset(&sp, 0, sizeof(sp));
+    he_strlcpy(sp.sort, "name_asc", sizeof(sp.sort));
+    sp.page = 2; sp.limit = 2;
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(sjson.data, "\"total\":6") != NULL &&
+                strstr(sjson.data, "\"total_pages\":3") != NULL &&
+                strstr(sjson.data, "\"page\":2") != NULL,
+                "Pagination returns exact total, page, and total_pages");
+
+    /* Validation checks: invalid sort, min_price > max_price, SQL injection safely handled */
+    memset(&sp, 0, sizeof(sp));
+    sp.min_price = 5000; sp.max_price = 1000;
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 400, "Invalid price range returns 400");
+
+    memset(&sp, 0, sizeof(sp));
+    he_strlcpy(sp.sort, "name; DROP TABLE Halls;--", sizeof(sp.sort));
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 400, "Invalid sort token rejected by allowlist with 400");
+
+    he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
+    memset(&sp, 0, sizeof(sp));
+    he_strlcpy(sp.query, "' OR 1=1 --", sizeof(sp.query));
+    sp.page = 1; sp.limit = 6;
+    rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(sjson.data, "\"total\":0") != NULL,
+                "SQL injection payload safely treated as literal search text with 0 matches");
+
+    /* Suggestions & filter options */
+    he_strbuf_free(&sjson); he_strbuf_init(&sjson, 1024);
+    ASSERT_TRUE(he_halls_suggestions_json(db, "Mandya", 8, &sjson) &&
+                strstr(sjson.data, "Mandya") != NULL,
+                "Real-time suggestions return matching location & hall suggestions");
+
+    he_strbuf_free(&sjson); he_strbuf_init(&sjson, 1024);
+    ASSERT_TRUE(he_halls_filter_options_json(db, &sjson) &&
+                strstr(sjson.data, "Karnataka") != NULL &&
+                strstr(sjson.data, "Mandya") != NULL,
+                "Filter options endpoint extracts distinct states and districts");
+    he_strbuf_free(&sjson);
+
+    printf("[9/9] Testing Emergency Booking IST rules, admin settings, acknowledgment & stats...\n");
+    HeEmergencySettings es;
+    ASSERT_TRUE(he_emergency_settings_get(db, &es) && es.is_enabled == 1 && es.emergency_charge == 2000.0,
+                "Default EmergencySettings seeded as enabled with ₹2000 charge");
+
+    /* Fixed reference UTC: 2026-12-20 12:00:00 UTC == 2026-12-20 17:30:00 IST */
+    /* 1797768000 is checked dynamically using timegm or struct tm? Wait: compute cleanly via struct tm */
+    struct tm ref_tm;
+    memset(&ref_tm, 0, sizeof(ref_tm));
+    ref_tm.tm_year = 2026 - 1900;
+    ref_tm.tm_mon = 11; /* December */
+    ref_tm.tm_mday = 20;
+    ref_tm.tm_hour = 12; /* 12:00 UTC */
+    ref_tm.tm_min = 0;
+    ref_tm.tm_sec = 0;
+    /* Convert ref_tm in UTC without relying on TZ by using mktime + offset or direct epoch: */
+    /* 2026-12-20 12:00:00 UTC epoch: days from 1970-01-01 to 2026-12-20 is 20807 -> 20807*86400 + 43200 = 1797768000 */
+    time_t fixed_now_utc = (time_t)1797768000LL;
+    (void)ref_tm;
+
+    /* A. Normal booking >24h ahead in IST: 2026-12-21 18:00 IST is +24.5h -> NOT emergency */
+    HeAvailabilityQuote q_norm;
+    rc = he_bookings_evaluate_quote(db, created_hall.id, "2026-12-21", "18:00", "20:00", 0, fixed_now_utc, &q_norm);
+    ASSERT_TRUE(rc == 200 && q_norm.available && !q_norm.is_emergency &&
+                q_norm.normal_price == 170.0 && q_norm.emergency_charge == 0.0 && q_norm.total_price == 170.0,
+                ">24h IST booking is normal and excludes emergency charge");
+
+    /* B. Exact 24h boundary & <24h in IST: 2026-12-21 17:30 IST is +24.0h -> Emergency */
+    HeAvailabilityQuote q_emerg;
+    rc = he_bookings_evaluate_quote(db, created_hall.id, "2026-12-21", "17:30", "19:30", 0, fixed_now_utc, &q_emerg);
+    ASSERT_TRUE(rc == 200 && q_emerg.available && q_emerg.is_emergency && q_emerg.emergency_enabled &&
+                q_emerg.normal_price == 170.0 && q_emerg.emergency_charge == 2000.0 && q_emerg.total_price == 2170.0,
+                "<=24h IST booking triggers Emergency Booking with single surcharge applied");
+
+    /* C. Unacknowledged emergency booking rejected with 400 */
+    HeBooking b_em;
+    rc = he_bookings_create_at(db, member.id, created_hall.id, "Urgent Town Meeting", "Meeting",
+                               40, "2026-12-21", "10:00", "12:00", "", false, fixed_now_utc,
+                               &b_em, err, sizeof(err));
+    ASSERT_TRUE(rc == 400, "Emergency booking without customer acknowledgment rejected with 400");
+
+    /* D. Acknowledged emergency booking succeeds and persists breakdown in SQLite */
+    rc = he_bookings_create_at(db, member.id, created_hall.id, "Urgent Town Meeting", "Meeting",
+                               40, "2026-12-21", "10:00", "12:00", "Urgent chairs", true, fixed_now_utc,
+                               &b_em, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && b_em.is_emergency == 1 && b_em.base_price == 170.0 &&
+                b_em.emergency_charge == 2000.0 && b_em.total_price == 2170.0,
+                "Emergency booking stores is_emergency, base_price, emergency_charge, and total_price");
+
+    /* E. Past IST event time rejected */
+    HeBooking b_past;
+    rc = he_bookings_create_at(db, member.id, created_hall.id, "Past Slot", "Meeting",
+                               20, "2026-12-20", "17:00", "18:00", "", true, fixed_now_utc,
+                               &b_past, err, sizeof(err));
+    ASSERT_TRUE(rc == 400, "Past IST event start time rejected with 400");
+
+    /* F. Admin updates charge to ₹3500; invalid negative charge rejected */
+    rc = he_emergency_settings_update(db, true, -100.0, &es, err, sizeof(err));
+    ASSERT_TRUE(rc == 400, "Negative emergency charge rejected with 400");
+
+    rc = he_emergency_settings_update(db, true, 3500.0, &es, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && es.emergency_charge == 3500.0, "Admin updates emergency charge to 3500");
+
+    HeBooking b_em2;
+    rc = he_bookings_create_at(db, member.id, created_hall.id, "Second Urgent Session", "Meeting",
+                               30, "2026-12-21", "13:00", "15:00", "", true, fixed_now_utc,
+                               &b_em2, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && b_em2.emergency_charge == 3500.0 && b_em2.total_price == 3670.0,
+                "Subsequent emergency booking uses updated ₹3500 surcharge");
+
+    HeBooking b_em_reloaded;
+    ASSERT_TRUE(he_bookings_get_by_id(db, b_em.id, &b_em_reloaded) && b_em_reloaded.emergency_charge == 2000.0,
+                "Earlier emergency booking retains historical ₹2000 charge");
+
+    /* G. Admin disables Emergency Booking -> <=24h rejected, >24h normal allowed */
+    rc = he_emergency_settings_update(db, false, 3500.0, &es, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && es.is_enabled == 0, "Admin disables Emergency Booking");
+
+    rc = he_bookings_create_at(db, member.id, created_hall.id, "Blocked Emergency", "Meeting",
+                               20, "2026-12-21", "15:00", "17:00", "", true, fixed_now_utc,
+                               &b_past, err, sizeof(err));
+    ASSERT_TRUE(rc == 400, "Within-24h booking rejected when Emergency Booking is disabled");
+
+    HeBooking b_norm_after_disable;
+    rc = he_bookings_create_at(db, member.id, created_hall.id, "Future Normal Event", "Meeting",
+                               20, "2026-12-23", "10:00", "12:00", "", false, fixed_now_utc,
+                               &b_norm_after_disable, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && b_norm_after_disable.is_emergency == 0 && b_norm_after_disable.emergency_charge == 0.0,
+                "Normal >24h booking still succeeds when Emergency Booking is disabled");
+
+    /* H. Filtered admin emergency query & stats */
+    HeStrBuf em_json;
+    he_strbuf_init(&em_json, 2048);
+    ASSERT_TRUE(he_bookings_list_all_filtered_json(db, "", 0, 1, &em_json) &&
+                strstr(em_json.data, "Urgent Town Meeting") != NULL &&
+                strstr(em_json.data, "Future Normal Event") == NULL,
+                "Emergency-only filter returns only emergency bookings");
+    he_strbuf_free(&em_json);
+
+    rc = he_bookings_admin_decide(db, b_em.id, "Approved", "Priority clearance", &b_em_reloaded, err, sizeof(err));
+    ASSERT_TRUE(rc == 200, "Admin approves emergency booking");
+    ASSERT_TRUE(he_admin_get_stats(db, &stats) && stats.emergency_bookings == 2 && stats.emergency_revenue == 2000.0,
+                "Dashboard stats tally emergency bookings and approved emergency surcharge revenue");
+
     he_db_close(db);
     unlink(test_db);
+    (void)system("rm -rf build/test_uploads");
     printf("ALL C MODULE TESTS PASSED SUCCESSFULLY.\n");
     return 0;
 }

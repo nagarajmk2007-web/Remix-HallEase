@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { HallEaseAPI, setAuthToken } from '../api';
 import type { Booking, Hall, HallStatus, User } from '../types';
+import { LeafletMap } from './LeafletMap';
 import { StatusLabel } from './StatusLabel';
 
 export const PRESET_HALL_IMAGES = [
@@ -22,10 +23,16 @@ export function formatMoney(val: number): string {
 interface ModalFrameProps {
   title: string;
   onClose: () => void;
+  maxWidthClass?: string;
   children: ReactNode;
 }
 
-export function ModalFrame({ title, onClose, children }: ModalFrameProps) {
+export function ModalFrame({
+  title,
+  onClose,
+  maxWidthClass = 'max-w-[560px]',
+  children,
+}: ModalFrameProps) {
   return (
     <div
       role="dialog"
@@ -36,7 +43,9 @@ export function ModalFrame({ title, onClose, children }: ModalFrameProps) {
       }}
       className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-5"
     >
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-[560px] max-h-[90vh] flex flex-col overflow-hidden">
+      <div
+        className={`bg-white border border-slate-200 rounded-xl w-full ${maxWidthClass} max-h-[92vh] flex flex-col overflow-hidden`}
+      >
         <div className="no-print px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <h2 id="modal-heading" className="text-lg font-semibold text-slate-900">
             {title}
@@ -417,7 +426,10 @@ export function ConfirmationModal({ booking, onClose }: { booking: Booking; onCl
               {booking.confirmation_code ? ` · Confirmation: ${booking.confirmation_code}` : ''}
             </div>
           </div>
-          <StatusLabel status={booking.status} />
+          <div className="flex flex-wrap items-center gap-1.5 justify-end">
+            {booking.is_emergency && <StatusLabel status="Emergency Booking" />}
+            <StatusLabel status={booking.status} />
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
@@ -452,8 +464,33 @@ export function ConfirmationModal({ booking, onClose }: { booking: Booking; onCl
             <div className="font-semibold text-slate-900">{booking.event_type}</div>
           </div>
           <div>
-            <div className="text-xs text-slate-500">Total Fee</div>
-            <div className="font-semibold text-slate-900 tabular">{formatMoney(booking.total_price)}</div>
+            <div className="text-xs text-slate-500">Booking Type</div>
+            <div className="font-semibold text-slate-900">
+              {booking.is_emergency ? 'Emergency Booking (within 24h IST)' : 'Standard Booking'}
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-md border border-slate-200 bg-slate-50 p-3.5 text-xs flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 text-slate-700">
+            <span>Normal Hall Booking Price</span>
+            <span className="tabular font-semibold text-slate-900">
+              {formatMoney(booking.base_price > 0 ? booking.base_price : booking.total_price)}
+            </span>
+          </div>
+          {(booking.is_emergency || booking.emergency_charge > 0) && (
+            <div className="flex items-center justify-between gap-2 text-amber-800">
+              <span>Emergency Booking Charge</span>
+              <span className="tabular font-semibold">
+                {formatMoney(booking.emergency_charge)}
+              </span>
+            </div>
+          )}
+          <div className="pt-1.5 mt-0.5 border-t border-slate-200 flex items-center justify-between gap-2 text-sm">
+            <span className="font-semibold text-slate-900">Total Amount</span>
+            <strong className="tabular text-base text-slate-900">
+              {formatMoney(booking.total_price)}
+            </strong>
           </div>
         </div>
 
@@ -492,21 +529,31 @@ export function ConfirmationModal({ booking, onClose }: { booking: Booking; onCl
 interface HallFormModalProps {
   existingHall: Hall | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (savedHall?: Hall) => void;
 }
 
 export function HallFormModal({ existingHall, onClose, onSaved }: HallFormModalProps) {
   const isEdit = Boolean(existingHall);
   const [name, setName] = useState(existingHall?.name || '');
   const [location, setLocation] = useState(existingHall?.location || '');
+  const [fullAddress, setFullAddress] = useState(existingHall?.full_address || '');
+  const [villageOrTown, setVillageOrTown] = useState(existingHall?.village_or_town || '');
+  const [city, setCity] = useState(existingHall?.city || '');
+  const [district, setDistrict] = useState(existingHall?.district || '');
+  const [stateName, setStateName] = useState(existingHall?.state || '');
+  const [pinCode, setPinCode] = useState(existingHall?.pin_code || '');
   const [status, setStatus] = useState<HallStatus>(existingHall?.status || 'Available');
   const [capacity, setCapacity] = useState(existingHall?.capacity || 120);
-  const [price, setPrice] = useState(existingHall?.price_per_hour || 100);
-  const [latitude, setLatitude] = useState(existingHall?.latitude ?? 45.5152);
-  const [longitude, setLongitude] = useState(existingHall?.longitude ?? -122.6784);
+  const [price, setPrice] = useState(existingHall?.price_per_hour || 1000);
+  const [pricePerDay, setPricePerDay] = useState(existingHall?.price_per_day || 8000);
+  const [latitude, setLatitude] = useState(existingHall?.latitude || 12.9716);
+  const [longitude, setLongitude] = useState(existingHall?.longitude || 77.5946);
   const [imageUrl, setImageUrl] = useState(existingHall?.image_url || PRESET_HALL_IMAGES[0].url);
   const [facilities, setFacilities] = useState(existingHall?.facilities || '');
   const [description, setDescription] = useState(existingHall?.description || '');
+  const [contactName, setContactName] = useState(existingHall?.contact_name || '');
+  const [contactPhone, setContactPhone] = useState(existingHall?.contact_phone || '');
+  const [contactEmail, setContactEmail] = useState(existingHall?.contact_email || '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -518,21 +565,30 @@ export function HallFormModal({ existingHall, onClose, onSaved }: HallFormModalP
       const payload = {
         name: name.trim(),
         location: location.trim(),
+        full_address: fullAddress.trim(),
+        village_or_town: villageOrTown.trim(),
+        city: city.trim(),
+        district: district.trim(),
+        state: stateName.trim(),
+        pin_code: pinCode.trim(),
         status,
         capacity: Number(capacity),
         price_per_hour: Number(price),
+        price_per_day: Number(pricePerDay),
         latitude: Number(latitude),
         longitude: Number(longitude),
         image_url: imageUrl,
         facilities: facilities.trim(),
         description: description.trim(),
+        contact_name: contactName.trim(),
+        contact_phone: contactPhone.trim(),
+        contact_email: contactEmail.trim(),
       };
-      if (isEdit && existingHall) {
-        await HallEaseAPI.updateHall(existingHall.id, payload);
-      } else {
-        await HallEaseAPI.createHall(payload);
-      }
-      onSaved();
+      const res =
+        isEdit && existingHall
+          ? await HallEaseAPI.updateHall(existingHall.id, payload)
+          : await HallEaseAPI.createHall(payload);
+      onSaved(res.hall);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save hall.');
     } finally {
@@ -541,7 +597,11 @@ export function HallFormModal({ existingHall, onClose, onSaved }: HallFormModalP
   };
 
   return (
-    <ModalFrame title={isEdit ? 'Edit Community Hall' : 'Add Community Hall'} onClose={onClose}>
+    <ModalFrame
+      title={isEdit ? 'Edit Community Hall' : 'Add Community Hall'}
+      onClose={onClose}
+      maxWidthClass="max-w-[780px]"
+    >
       <form onSubmit={handleSubmit} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="sm:col-span-2 flex flex-col gap-1.5">
           <label className="text-xs font-semibold text-slate-700" htmlFor="hl-name">
@@ -559,7 +619,7 @@ export function HallFormModal({ existingHall, onClose, onSaved }: HallFormModalP
         </div>
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-semibold text-slate-700" htmlFor="hl-loc">
-            Location / District
+            Area / Precinct Summary
           </label>
           <input
             id="hl-loc"
@@ -567,7 +627,7 @@ export function HallFormModal({ existingHall, onClose, onSaved }: HallFormModalP
             required
             value={location}
             onChange={(e) => setLocation(e.target.value)}
-            placeholder="Westside Civic Square"
+            placeholder="Downtown Civic Plaza"
             className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm"
           />
         </div>
@@ -586,6 +646,86 @@ export function HallFormModal({ existingHall, onClose, onSaved }: HallFormModalP
             <option value="Inactive">Inactive</option>
           </select>
         </div>
+
+        <div className="sm:col-span-2 flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-full-addr">
+            Full Street Address
+          </label>
+          <input
+            id="hl-full-addr"
+            type="text"
+            value={fullAddress}
+            onChange={(e) => setFullAddress(e.target.value)}
+            placeholder="14 Kasturba Road, Cubbon Park Precinct"
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-town">
+            Village or Town
+          </label>
+          <input
+            id="hl-town"
+            type="text"
+            value={villageOrTown}
+            onChange={(e) => setVillageOrTown(e.target.value)}
+            placeholder="Shivajinagar"
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-city">
+            City
+          </label>
+          <input
+            id="hl-city"
+            type="text"
+            value={city}
+            onChange={(e) => setCity(e.target.value)}
+            placeholder="Bengaluru"
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-district">
+            District
+          </label>
+          <input
+            id="hl-district"
+            type="text"
+            value={district}
+            onChange={(e) => setDistrict(e.target.value)}
+            placeholder="Bengaluru Urban"
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-state">
+            State
+          </label>
+          <input
+            id="hl-state"
+            type="text"
+            value={stateName}
+            onChange={(e) => setStateName(e.target.value)}
+            placeholder="Karnataka"
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-pin">
+            PIN Code
+          </label>
+          <input
+            id="hl-pin"
+            type="text"
+            value={pinCode}
+            onChange={(e) => setPinCode(e.target.value)}
+            placeholder="560001"
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm tabular"
+          />
+        </div>
+
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-semibold text-slate-700" htmlFor="hl-cap">
             Guest Capacity
@@ -601,6 +741,21 @@ export function HallFormModal({ existingHall, onClose, onSaved }: HallFormModalP
           />
         </div>
         <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-price-day">
+            Price per Day (₹)
+          </label>
+          <input
+            id="hl-price-day"
+            type="number"
+            min={0}
+            step={50}
+            required
+            value={pricePerDay}
+            onChange={(e) => setPricePerDay(Number(e.target.value))}
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm tabular"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
           <label className="text-xs font-semibold text-slate-700" htmlFor="hl-price">
             Price per Hour (₹)
           </label>
@@ -608,13 +763,36 @@ export function HallFormModal({ existingHall, onClose, onSaved }: HallFormModalP
             id="hl-price"
             type="number"
             min={0}
-            step={0.5}
+            step={10}
             required
             value={price}
             onChange={(e) => setPrice(Number(e.target.value))}
             className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm tabular"
           />
         </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-img">
+            Default Cover Preset
+          </label>
+          <select
+            id="hl-img"
+            value={PRESET_HALL_IMAGES.some((p) => p.url === imageUrl) ? imageUrl : ''}
+            onChange={(e) => {
+              if (e.target.value) setImageUrl(e.target.value);
+            }}
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+          >
+            {!PRESET_HALL_IMAGES.some((p) => p.url === imageUrl) && (
+              <option value="">Uploaded Photo ({imageUrl.split('/').pop()})</option>
+            )}
+            {PRESET_HALL_IMAGES.map((p) => (
+              <option key={p.url} value={p.url}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <div className="flex flex-col gap-1.5">
           <label className="text-xs font-semibold text-slate-700" htmlFor="hl-lat">
             Latitude
@@ -647,23 +825,64 @@ export function HallFormModal({ existingHall, onClose, onSaved }: HallFormModalP
             className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm tabular"
           />
         </div>
-        <div className="sm:col-span-2 flex flex-col gap-1.5">
-          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-img">
-            Architectural Photo Preset
-          </label>
-          <select
-            id="hl-img"
-            value={imageUrl}
-            onChange={(e) => setImageUrl(e.target.value)}
-            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-          >
-            {PRESET_HALL_IMAGES.map((p) => (
-              <option key={p.url} value={p.url}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+
+        <div className="sm:col-span-2">
+          <div className="text-xs font-semibold text-slate-700 mb-1.5">
+            Interactive Map Location Picker (OpenStreetMap)
+          </div>
+          <LeafletMap
+            latitude={latitude}
+            longitude={longitude}
+            editable
+            zoom={14}
+            heightClass="h-[210px]"
+            onCoordinateChange={(lat, lng) => {
+              setLatitude(lat);
+              setLongitude(lng);
+            }}
+          />
         </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-cname">
+            Venue Coordinator Name
+          </label>
+          <input
+            id="hl-cname"
+            type="text"
+            value={contactName}
+            onChange={(e) => setContactName(e.target.value)}
+            placeholder="Ananya Deshmukh"
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-cphone">
+            Contact Phone
+          </label>
+          <input
+            id="hl-cphone"
+            type="tel"
+            value={contactPhone}
+            onChange={(e) => setContactPhone(e.target.value)}
+            placeholder="+91 80 2286 4100"
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm"
+          />
+        </div>
+        <div className="sm:col-span-2 flex flex-col gap-1.5">
+          <label className="text-xs font-semibold text-slate-700" htmlFor="hl-cemail">
+            Contact Email
+          </label>
+          <input
+            id="hl-cemail"
+            type="email"
+            value={contactEmail}
+            onChange={(e) => setContactEmail(e.target.value)}
+            placeholder="hall.desk@hallease.org"
+            className="min-h-[40px] px-3 py-2 border border-slate-300 rounded-md text-sm"
+          />
+        </div>
+
         <div className="sm:col-span-2 flex flex-col gap-1.5">
           <label className="text-xs font-semibold text-slate-700" htmlFor="hl-fac">
             Facilities (comma-separated)

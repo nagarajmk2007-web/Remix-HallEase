@@ -6,6 +6,7 @@ import {
   Landmark,
   LayoutGrid,
   Menu,
+  UserCircle,
   Users,
   Wrench,
   X,
@@ -20,7 +21,7 @@ export interface AppShellProps {
   breadcrumb: string;
   topbarActionLabel: string;
   onTopbarAction: () => void;
-  onOpenAuth: () => void;
+  onOpenAuth: (mode?: 'login' | 'register') => void;
   onOpenAdminSetup: () => void;
   onLogout: () => void;
   isMobileMenuOpen: boolean;
@@ -37,6 +38,7 @@ interface NavItemConfig {
 const COMMUNITY_NAV: NavItemConfig[] = [
   { id: 'halls', label: 'Browse Halls', icon: Building2 },
   { id: 'my-bookings', label: 'My Bookings', icon: CalendarCheck },
+  { id: 'profile', label: 'My Profile', icon: UserCircle },
 ];
 
 const ADMIN_NAV: NavItemConfig[] = [
@@ -105,7 +107,7 @@ export function AppShell({
         {/* Brand Header */}
         <div className="px-5 pt-5 pb-4 border-b border-slate-200 flex items-center justify-between gap-3">
           <a
-            href="#halls"
+            href="/"
             onClick={(e) => {
               e.preventDefault();
               handleSelectNav('halls');
@@ -196,18 +198,33 @@ export function AppShell({
 
           <div className="flex flex-col gap-2">
             {!user ? (
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="w-full min-h-[40px] px-4 py-2 rounded-md border border-slate-300 bg-white text-slate-900 text-sm font-semibold hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Sign In / Register
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleMobileMenu(false);
+                    onOpenAuth('login');
+                  }}
+                  className="min-h-[40px] px-3 py-2 rounded-md bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleMobileMenu(false);
+                    onOpenAuth('register');
+                  }}
+                  className="min-h-[40px] px-3 py-2 rounded-md border border-slate-300 bg-white text-slate-900 text-xs font-semibold hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Register
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
                 onClick={onLogout}
-                className="w-full min-h-[40px] px-4 py-2 rounded-md border border-transparent bg-transparent text-slate-600 text-sm font-semibold hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap cursor-pointer"
+                className="w-full min-h-[40px] px-4 py-2 rounded-md border border-slate-200 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap cursor-pointer"
               >
                 Sign Out
               </button>

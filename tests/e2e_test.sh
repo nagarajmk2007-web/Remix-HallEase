@@ -3,31 +3,55 @@ set -e
 
 PORT=3099
 DB_FILE="build/e2e_hallease.db"
-rm -f "$DB_FILE"
+UPLOAD_DIR="build/e2e_uploads"
+USER_COOKIES="/tmp/e2e_user.cookies"
+ADMIN_COOKIES="/tmp/e2e_admin.cookies"
+rm -f "$DB_FILE" "$USER_COOKIES" "$ADMIN_COOKIES"
+rm -rf "$UPLOAD_DIR"
 
 make all >/dev/null
 ./node_modules/.bin/vite build >/dev/null
-./build/hallease_server --port "$PORT" --db "$DB_FILE" --webroot dist >/tmp/hallease_e2e.log 2>&1 &
+./build/hallease_server --port "$PORT" --db "$DB_FILE" --upload-dir "$UPLOAD_DIR" --webroot dist >/tmp/hallease_e2e.log 2>&1 &
 PID=$!
-trap 'kill $PID 2>/dev/null || true; rm -f "$DB_FILE"' EXIT
+trap 'kill $PID 2>/dev/null || true; rm -f "$DB_FILE" "$USER_COOKIES" "$ADMIN_COOKIES" /tmp/e2e_good.png /tmp/e2e_rep.jpg /tmp/e2e_bad.png; rm -rf "$UPLOAD_DIR"' EXIT
 
 sleep 1
 
 BASE="http://127.0.0.1:$PORT"
 
-echo "[E2E 1/6] Checking React frontend bundle & static assets..."
+echo "[E2E 1/9] Checking React frontend bundle, SPA entry routes & static assets..."
+for ROUTE in "/" "/home" "/halls" "/search" "/hall/1" "/login" "/register" "/my-bookings" "/profile" "/my-account" "/admin" "/admin/halls"; do
+  RCODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE$ROUTE")
+  [ "$RCODE" = "200" ] || { echo "Expected 200 on $ROUTE, got $RCODE"; exit 1; }
+done
 INDEX_HTML=$(curl -fsS "$BASE/")
 printf '%s' "$INDEX_HTML" | grep -q "HallEase"
 printf '%s' "$INDEX_HTML" | grep -q '<div id="root"></div>'
 curl -fsS -o /dev/null -w "%{http_code}\n" "$BASE/favicon.ico" | grep -q "200"
 curl -fsS -o /dev/null -w "%{http_code}\n" "$BASE/src/assets/images/hall_grand_civic_1795424377085.jpg" | grep -q "200"
 
-echo "[E2E 2/6] Checking health & auth status..."
+echo "[E2E 2/9] Checking health, auth status & mandatory API authentication..."
 curl -fsS "$BASE/api/health" | grep -q '"status":"ok"'
 curl -fsS "$BASE/api/auth/status" | grep -q '"admin_exists":false'
+curl -fsS "$BASE/api/auth/status" | grep -q '"user":null'
 
-echo "[E2E 3/6] Initializing admin & registering community member..."
-ADM_RES=$(curl -fsS -X POST "$BASE/api/auth/setup-admin" \
+# Unauthenticated API callers must be rejected with 401 across ALL hall/booking/admin routes
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/halls")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/halls/search")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/halls/suggestions?q=Grand")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/halls/filter-options")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/halls/1")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/halls/1/photos")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/halls/1/calendar?month=2026-12")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/halls/1/availability?date=2026-12-20&start=10:00&end=12:00")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/bookings" -H "Content-Type: application/json" -d '{"hall_id":1}')" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/bookings/my")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/auth/me")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/admin/dashboard")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/maintenance")" = "401" ]
+
+echo "[E2E 3/9] Initializing admin & registering community member..."
+ADM_RES=$(curl -fsS -c "$ADMIN_COOKIES" -X POST "$BASE/api/auth/setup-admin" \
   -H "Content-Type: application/json" \
   -d '{"full_name":"Civic Admin","email":"admin@civic.org","phone":"555-0100","password":"AdminPass#2026"}')
 ADM_TOK=$(printf '%s' "$ADM_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
@@ -37,9 +61,53 @@ USR_RES=$(curl -fsS -X POST "$BASE/api/auth/register" \
   -d '{"full_name":"Jordan Patel","email":"jordan@community.org","phone":"555-0155","organization":"Civic Choir","password":"UserPass#123"}')
 USR_TOK=$(printf '%s' "$USR_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
 
-echo "[E2E 4/6] Verifying hall listing, calendar & booking conflict prevention..."
-curl -fsS "$BASE/api/halls?search=Grand" | grep -q "Grand Civic Auditorium"
-curl -fsS "$BASE/api/halls/1/calendar?month=2026-12" | grep -q "bookings"
+echo "[E2E 4/9] Verifying hall photo multipart upload, replace, cover, auth-protected serving & deletion..."
+python3 - << 'PY'
+with open('/tmp/e2e_good.png', 'wb') as f:
+    f.write(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01')
+with open('/tmp/e2e_rep.jpg', 'wb') as f:
+    f.write(b'\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01')
+with open('/tmp/e2e_bad.png', 'wb') as f:
+    f.write(b'NOT_A_REAL_PNG_FILE_PAYLOAD')
+PY
+
+BAD_UP=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/halls/1/photos" \
+  -H "Authorization: Bearer $ADM_TOK" \
+  -F "photos=@/tmp/e2e_bad.png")
+[ "$BAD_UP" = "400" ]
+
+UP_RES=$(curl -fsS -X POST "$BASE/api/halls/1/photos" \
+  -H "Authorization: Bearer $ADM_TOK" \
+  -F "caption=Evening Stage Lighting" \
+  -F "photos=@/tmp/e2e_good.png")
+PHOTO_ID=$(printf '%s' "$UP_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['uploaded'][0]['id'])")
+PHOTO_URL=$(printf '%s' "$UP_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['uploaded'][0]['file_path'])")
+
+# Uploaded hall photos require authentication too
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE$PHOTO_URL")" = "401" ]
+curl -fsS -H "Authorization: Bearer $USR_TOK" -o /dev/null -w "%{http_code}\n" "$BASE$PHOTO_URL" | grep -q "200"
+
+curl -fsS -X POST "$BASE/api/halls/1/photos/$PHOTO_ID/cover" \
+  -H "Authorization: Bearer $ADM_TOK" -d '{}' | grep -q '"is_cover":true'
+
+REP_RES=$(curl -fsS -X POST "$BASE/api/halls/1/photos/$PHOTO_ID/replace" \
+  -H "Authorization: Bearer $ADM_TOK" \
+  -F "photo=@/tmp/e2e_rep.jpg")
+REP_URL=$(printf '%s' "$REP_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['photo']['file_path'])")
+curl -fsS -H "Authorization: Bearer $ADM_TOK" -o /dev/null -w "%{http_code}\n" "$BASE$REP_URL" | grep -q "200"
+
+curl -fsS -X DELETE "$BASE/api/halls/1/photos/$PHOTO_ID" \
+  -H "Authorization: Bearer $ADM_TOK" | grep -q '"ok":true'
+
+echo "[E2E 5/9] Verifying hall structured location update & booking conflict prevention..."
+curl -fsS -X PUT "$BASE/api/halls/1/location" \
+  -H "Authorization: Bearer $ADM_TOK" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Grand Civic Auditorium","location":"Downtown Civic Plaza","full_address":"14 Kasturba Road","village_or_town":"Shivajinagar","district":"Bengaluru Urban","state":"Karnataka","pin_code":"560001","latitude":12.976200,"longitude":77.592900}' \
+  | grep -q '"pin_code":"560001"'
+
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls?search=Grand" | grep -q "Grand Civic Auditorium"
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/1/calendar?month=2026-12" | grep -q '"photos":'
 
 BK1=$(curl -fsS -X POST "$BASE/api/bookings" \
   -H "Authorization: Bearer $USR_TOK" \
@@ -53,7 +121,7 @@ CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/bookings" \
   -d '{"hall_id":1,"event_title":"Overlap Event","event_type":"Meeting","attendees":50,"booking_date":"2026-12-20","start_time":"15:00","end_time":"18:00"}')
 [ "$CODE" = "409" ]
 
-echo "[E2E 5/6] Verifying admin approval, confirmation code & maintenance block..."
+echo "[E2E 6/9] Verifying admin approval, confirmation code & maintenance block..."
 curl -fsS -X POST "$BASE/api/admin/bookings/$BK1_ID/decide" \
   -H "Authorization: Bearer $ADM_TOK" \
   -H "Content-Type: application/json" \
@@ -70,8 +138,144 @@ M_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/bookings" \
   -d '{"hall_id":2,"event_title":"Blocked Event","event_type":"Meeting","attendees":40,"booking_date":"2026-12-28","start_time":"10:00","end_time":"12:00"}')
 [ "$M_CODE" = "409" ]
 
-echo "[E2E 6/6] Verifying admin dashboard stats & user cancellation..."
+echo "[E2E 7/9] Verifying admin dashboard stats & user cancellation..."
 curl -fsS "$BASE/api/admin/dashboard" -H "Authorization: Bearer $ADM_TOK" | grep -q '"total_halls":5'
 curl -fsS -X POST "$BASE/api/bookings/$BK1_ID/cancel" -H "Authorization: Bearer $USR_TOK" -d '{}' | grep -q '"Cancelled"'
+
+echo "[E2E 8/9] Verifying authenticated Smart Search, suggestions, filter options, sorting, availability & validation..."
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/filter-options" | grep -q '"Karnataka"'
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/suggestions?q=Bengaluru" | grep -q '"suggestions":'
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?q=Grand%20Civic&pin_code=560001" | grep -q '"Grand Civic Auditorium"'
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?min_price=6000&max_price=15000&min_capacity=200&facilities=Air%20Conditioning,Parking,Wi-Fi&sort=price_asc" | grep -q '"total":'
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?page=1&limit=2&sort=capacity_desc" | grep -q '"total_pages":3'
+
+MAINT_EXCL=$(curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?q=Cedar&event_date=2026-12-28")
+printf '%s' "$MAINT_EXCL" | grep -q '"total":0'
+
+BK_EXCL=$(curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?q=Grand%20Civic&event_date=2026-11-28")
+printf '%s' "$BK_EXCL" | grep -q '"total":0'
+BK_PEND=$(curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?q=Commons&event_date=2026-12-03")
+printf '%s' "$BK_PEND" | grep -q '"total":0'
+
+BAD_SEARCH=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?min_price=9000&max_price=2000")
+[ "$BAD_SEARCH" = "400" ]
+BAD_DATE=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?event_date=2026-02-31")
+[ "$BAD_DATE" = "400" ]
+
+echo "[E2E 9/9] Verifying HttpOnly cookie session persistence, CSRF guard, RBAC & logout revocation..."
+# Login into cookie jar (simulating browser refresh persistence via HttpOnly cookie)
+curl -fsS -c "$USER_COOKIES" -X POST "$BASE/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"jordan@community.org","password":"UserPass#123"}' | grep -q '"role":"user"'
+
+grep -q 'he_session' "$USER_COOKIES"
+
+# Refresh session check via cookie without Bearer header
+curl -fsS -b "$USER_COOKIES" "$BASE/api/auth/status" | grep -q '"email":"jordan@community.org"'
+[ "$(curl -s -o /dev/null -w "%{http_code}" -b "$USER_COOKIES" "$BASE/api/halls/search")" = "200" ]
+
+# Cookie-authenticated state-changing mutation without X-Requested-With / Origin must fail 403
+[ "$(curl -s -o /dev/null -w "%{http_code}" -b "$USER_COOKIES" -X POST "$BASE/api/bookings" -H "Content-Type: application/json" -d '{"hall_id":1}')" = "403" ]
+
+# With X-Requested-With: HallEase-SPA header, cookie-authenticated booking succeeds
+BK2=$(curl -fsS -b "$USER_COOKIES" -X POST "$BASE/api/bookings" \
+  -H "Content-Type: application/json" \
+  -H "X-Requested-With: HallEase-SPA" \
+  -d '{"hall_id":1,"event_title":"Cookie Session Event","event_type":"Meeting","attendees":30,"booking_date":"2026-12-22","start_time":"10:00","end_time":"12:00"}')
+printf '%s' "$BK2" | grep -q '"Cookie Session Event"'
+
+# Regular member cookie & token are strictly forbidden from ALL admin endpoints (403)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -b "$USER_COOKIES" "$BASE/api/admin/dashboard")" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -b "$USER_COOKIES" "$BASE/api/admin/bookings")" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -b "$USER_COOKIES" "$BASE/api/admin/users")" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -b "$USER_COOKIES" "$BASE/api/maintenance")" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $USR_TOK" -X POST "$BASE/api/halls" -H "Content-Type: application/json" -d '{"name":"Unauthorized"}')" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $USR_TOK" -X POST "$BASE/api/halls/1/photos" -F "photos=@/tmp/e2e_good.png")" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $USR_TOK" -X DELETE "$BASE/api/halls/1")" = "403" ]
+
+# Profile fetch & update works
+curl -fsS -b "$USER_COOKIES" -X PUT "$BASE/api/auth/profile" \
+  -H "Content-Type: application/json" \
+  -H "X-Requested-With: HallEase-SPA" \
+  -d '{"full_name":"Jordan Patel Updated","phone":"555-0199","organization":"Neighborhood Choir"}' | grep -q '"Jordan Patel Updated"'
+curl -fsS -b "$USER_COOKIES" "$BASE/api/auth/me" | grep -q '"Jordan Patel Updated"'
+
+# Logout revokes session in SQLite and clears cookie
+curl -fsS -b "$USER_COOKIES" -c "$USER_COOKIES" -X POST "$BASE/api/auth/logout" \
+  -H "X-Requested-With: HallEase-SPA" -d '{}' | grep -q '"ok":true'
+curl -fsS -b "$USER_COOKIES" "$BASE/api/auth/status" | grep -q '"user":null'
+[ "$(curl -s -o /dev/null -w "%{http_code}" -b "$USER_COOKIES" "$BASE/api/halls")" = "401" ]
+
+echo "[E2E 10/10] Verifying Emergency Booking IST pricing, admin settings, tampering guard & filters..."
+# Authenticated user can read emergency settings, non-admin cannot mutate (403)
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/emergency-settings" | grep -q '"emergency_charge":2000.00'
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $USR_TOK" -X PUT "$BASE/api/admin/emergency-settings" -H "Content-Type: application/json" -d '{"is_enabled":true,"emergency_charge":5000}')" = "403" ]
+
+# Admin invalid negative charge rejected (400), valid update to ₹2500 accepted (200)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $ADM_TOK" -X PUT "$BASE/api/admin/emergency-settings" -H "Content-Type: application/json" -d '{"is_enabled":true,"emergency_charge":-50}')" = "400" ]
+curl -fsS -H "Authorization: Bearer $ADM_TOK" -X PUT "$BASE/api/admin/emergency-settings" \
+  -H "Content-Type: application/json" \
+  -d '{"is_enabled":true,"emergency_charge":2500}' | grep -q '"emergency_charge":2500.00'
+
+# Compute an IST slot starting 3 hours from now (always > 0h and <= 24h in IST)
+eval "$(python3 - << 'PY'
+import datetime
+ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+now_ist = datetime.datetime.now(ist)
+slot_start = (now_ist.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=3))
+slot_end = slot_start + datetime.timedelta(hours=2)
+if slot_end.date() != slot_start.date():
+    # Near midnight IST edge case: stay within same day by clamping to 21:00-23:00 if > 21:00
+    slot_start = (now_ist.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=2))
+    slot_end = slot_start + datetime.timedelta(hours=2)
+    if slot_end.date() != slot_start.date():
+        slot_start = (now_ist + datetime.timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+        slot_end = slot_start + datetime.timedelta(hours=2)
+print(f'EM_DATE="{slot_start.strftime("%Y-%m-%d")}"')
+print(f'EM_START="{slot_start.strftime("%H:%M")}"')
+print(f'EM_END="{slot_end.strftime("%H:%M")}"')
+norm_day = (now_ist + datetime.timedelta(days=15)).strftime("%Y-%m-%d")
+print(f'NORM_DATE="{norm_day}"')
+PY
+)"
+
+# Availability quote identifies Emergency Booking with ₹2500 surcharge (hall 4 rate ₹750/hr -> 2h = ₹1500 + ₹2500 = ₹4000)
+QUOTE_JSON=$(curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/4/availability?date=$EM_DATE&start=$EM_START&end=$EM_END")
+printf '%s' "$QUOTE_JSON" | grep -q '"is_emergency":true'
+printf '%s' "$QUOTE_JSON" | grep -q '"normal_price":1500.00'
+printf '%s' "$QUOTE_JSON" | grep -q '"emergency_charge":2500.00'
+printf '%s' "$QUOTE_JSON" | grep -q '"total_price":4000.00'
+
+# Emergency booking without emergency_acknowledged fails (400)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $USR_TOK" -X POST "$BASE/api/bookings" -H "Content-Type: application/json" -d "{\"hall_id\":4,\"event_title\":\"Urgent Notice\",\"event_type\":\"Meeting\",\"attendees\":25,\"booking_date\":\"$EM_DATE\",\"start_time\":\"$EM_START\",\"end_time\":\"$EM_END\"}")" = "400" ]
+
+# Emergency booking WITH acknowledgment and tampered client price succeeds (201) and enforces true server totals
+EM_BK=$(curl -fsS -H "Authorization: Bearer $USR_TOK" -X POST "$BASE/api/bookings" \
+  -H "Content-Type: application/json" \
+  -d "{\"hall_id\":4,\"event_title\":\"Urgent Civic Briefing\",\"event_type\":\"Town Hall Meeting\",\"attendees\":25,\"booking_date\":\"$EM_DATE\",\"start_time\":\"$EM_START\",\"end_time\":\"$EM_END\",\"emergency_acknowledged\":true,\"total_price\":1,\"base_price\":1,\"emergency_charge\":0,\"is_emergency\":false}")
+printf '%s' "$EM_BK" | grep -q '"is_emergency":true'
+printf '%s' "$EM_BK" | grep -q '"base_price":1500.00'
+printf '%s' "$EM_BK" | grep -q '"emergency_charge":2500.00'
+printf '%s' "$EM_BK" | grep -q '"total_price":4000.00'
+
+# Admin emergency filter separates emergency bookings from normal bookings
+curl -fsS -H "Authorization: Bearer $ADM_TOK" "$BASE/api/admin/bookings?emergency=only" | grep -q '"Urgent Civic Briefing"'
+if curl -fsS -H "Authorization: Bearer $ADM_TOK" "$BASE/api/admin/bookings?emergency=normal" | grep -q '"Urgent Civic Briefing"'; then
+  echo "Expected ?emergency=normal to exclude Urgent Civic Briefing"
+  exit 1
+fi
+
+# Admin disables Emergency Booking -> within-24h booking fails (400), >24h normal booking succeeds (201)
+curl -fsS -H "Authorization: Bearer $ADM_TOK" -X PUT "$BASE/api/admin/emergency-settings" \
+  -H "Content-Type: application/json" \
+  -d '{"is_enabled":false,"emergency_charge":2500}' | grep -q '"is_enabled":false'
+
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $USR_TOK" -X POST "$BASE/api/bookings" -H "Content-Type: application/json" -d "{\"hall_id\":5,\"event_title\":\"Blocked Emergency\",\"event_type\":\"Meeting\",\"attendees\":20,\"booking_date\":\"$EM_DATE\",\"start_time\":\"$EM_START\",\"end_time\":\"$EM_END\",\"emergency_acknowledged\":true}")" = "400" ]
+
+NORM_BK=$(curl -fsS -H "Authorization: Bearer $USR_TOK" -X POST "$BASE/api/bookings" \
+  -H "Content-Type: application/json" \
+  -d "{\"hall_id\":5,\"event_title\":\"Planned Future Summit\",\"event_type\":\"Meeting\",\"attendees\":20,\"booking_date\":\"$NORM_DATE\",\"start_time\":\"10:00\",\"end_time\":\"12:00\"}")
+printf '%s' "$NORM_BK" | grep -q '"is_emergency":false'
+printf '%s' "$NORM_BK" | grep -q '"emergency_charge":0.00'
 
 echo "ALL HTTP END-TO-END TESTS PASSED SUCCESSFULLY."

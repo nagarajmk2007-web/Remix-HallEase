@@ -31,6 +31,11 @@ bool he_users_verify_token(sqlite3 *db, const char *token, HeUser *user_out);
 /* Revoke session token */
 bool he_users_logout(sqlite3 *db, const char *token);
 
+/* Authenticated user: update full_name, phone, and organization */
+int he_users_update_profile(sqlite3 *db, int user_id, const char *full_name,
+                            const char *phone, const char *organization,
+                            HeUser *user_out, char *err_msg, size_t err_size);
+
 /* Admin: list all registered users with booking counts */
 bool he_users_list_all_json(sqlite3 *db, HeStrBuf *json_out);
 

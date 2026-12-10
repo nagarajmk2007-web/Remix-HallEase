@@ -1,4 +1,5 @@
 #include "admin.h"
+#include "bookings.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -38,15 +39,20 @@ bool he_admin_get_stats(sqlite3 *db, HeDashboardStats *s) {
     s->approved_bookings    = query_int(db, "SELECT COUNT(*) FROM Bookings WHERE status = 'Approved';");
     s->rejected_bookings    = query_int(db, "SELECT COUNT(*) FROM Bookings WHERE status = 'Rejected';");
     s->cancelled_bookings   = query_int(db, "SELECT COUNT(*) FROM Bookings WHERE status = 'Cancelled';");
+    s->emergency_bookings   = query_int(db, "SELECT COUNT(*) FROM Bookings WHERE is_emergency = 1;");
     s->upcoming_maintenance = query_int(db, "SELECT COUNT(*) FROM Maintenance WHERE status IN ('Scheduled', 'In Progress');");
     s->total_users          = query_int(db, "SELECT COUNT(*) FROM Users WHERE role = 'user';");
     s->confirmed_revenue    = query_double(db, "SELECT IFNULL(SUM(total_price), 0) FROM Bookings WHERE status = 'Approved';");
+    s->emergency_revenue    = query_double(db, "SELECT IFNULL(SUM(emergency_charge), 0) FROM Bookings WHERE is_emergency = 1 AND status = 'Approved';");
     return true;
 }
 
 bool he_admin_dashboard_json(sqlite3 *db, int admin_user_id, HeStrBuf *json_out) {
     HeDashboardStats s;
     if (!he_admin_get_stats(db, &s)) return false;
+
+    HeEmergencySettings es;
+    he_emergency_settings_get(db, &es);
 
     HeAdminProfile prof;
     memset(&prof, 0, sizeof(prof));
@@ -78,9 +84,11 @@ bool he_admin_dashboard_json(sqlite3 *db, int admin_user_id, HeStrBuf *json_out)
     he_strbuf_appendf(json_out, "\"approved_bookings\":%d,", s.approved_bookings);
     he_strbuf_appendf(json_out, "\"rejected_bookings\":%d,", s.rejected_bookings);
     he_strbuf_appendf(json_out, "\"cancelled_bookings\":%d,", s.cancelled_bookings);
+    he_strbuf_appendf(json_out, "\"emergency_bookings\":%d,", s.emergency_bookings);
     he_strbuf_appendf(json_out, "\"upcoming_maintenance\":%d,", s.upcoming_maintenance);
     he_strbuf_appendf(json_out, "\"total_users\":%d,", s.total_users);
-    he_strbuf_appendf(json_out, "\"confirmed_revenue\":%.2f", s.confirmed_revenue);
+    he_strbuf_appendf(json_out, "\"confirmed_revenue\":%.2f,", s.confirmed_revenue);
+    he_strbuf_appendf(json_out, "\"emergency_revenue\":%.2f", s.emergency_revenue);
     he_strbuf_append(json_out, "},\"admin_profile\":{");
     he_strbuf_appendf(json_out, "\"id\":%d,\"user_id\":%d,", prof.id, prof.user_id);
     he_strbuf_append(json_out, "\"full_name\":"); he_strbuf_append_json_str(json_out, prof.full_name);
@@ -89,6 +97,8 @@ bool he_admin_dashboard_json(sqlite3 *db, int admin_user_id, HeStrBuf *json_out)
     he_strbuf_append(json_out, ",\"designation\":"); he_strbuf_append_json_str(json_out, prof.designation);
     he_strbuf_append(json_out, ",\"permissions_level\":"); he_strbuf_append_json_str(json_out, prof.permissions_level);
     he_strbuf_append(json_out, ",\"last_login_at\":"); he_strbuf_append_json_str(json_out, prof.last_login_at);
-    he_strbuf_append(json_out, "}}");
+    he_strbuf_append(json_out, "},\"emergency_settings\":");
+    he_emergency_settings_to_json(&es, json_out);
+    he_strbuf_append(json_out, "}");
     return true;
 }

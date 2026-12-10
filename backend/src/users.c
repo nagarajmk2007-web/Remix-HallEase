@@ -215,7 +215,8 @@ int he_users_login(sqlite3 *db, const char *email, const char *password,
     }
 
     const char *sql =
-        "SELECT id, full_name, email, phone, organization, role, is_active, created_at, password_hash "
+        "SELECT id, full_name, email, phone, organization, role, is_active, created_at, password_hash, "
+        "(SELECT COUNT(*) FROM Bookings b WHERE b.user_id = Users.id) AS booking_count "
         "FROM Users WHERE LOWER(email) = LOWER(?) LIMIT 1;";
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
@@ -234,6 +235,7 @@ int he_users_login(sqlite3 *db, const char *email, const char *password,
     populate_user_from_stmt(stmt, &u);
     char stored_hash[HE_MAX_HASH];
     he_strlcpy(stored_hash, (const char *)sqlite3_column_text(stmt, 8), sizeof(stored_hash));
+    u.booking_count = sqlite3_column_int(stmt, 9);
     sqlite3_finalize(stmt);
 
     if (!u.is_active) {
@@ -272,7 +274,8 @@ bool he_users_verify_token(sqlite3 *db, const char *token, HeUser *user_out) {
     if (!db || !token || strlen(token) < 32) return false;
 
     const char *sql =
-        "SELECT u.id, u.full_name, u.email, u.phone, u.organization, u.role, u.is_active, u.created_at "
+        "SELECT u.id, u.full_name, u.email, u.phone, u.organization, u.role, u.is_active, u.created_at, "
+        "(SELECT COUNT(*) FROM Bookings b WHERE b.user_id = u.id) AS booking_count "
         "FROM Sessions s "
         "JOIN Users u ON u.id = s.user_id "
         "WHERE s.token = ? AND s.expires_at > datetime('now') AND u.is_active = 1 "
@@ -285,6 +288,7 @@ bool he_users_verify_token(sqlite3 *db, const char *token, HeUser *user_out) {
     if (sqlite3_step(stmt) == SQLITE_ROW) {
         if (user_out) {
             populate_user_from_stmt(stmt, user_out);
+            user_out->booking_count = sqlite3_column_int(stmt, 8);
         }
         ok = true;
     }
@@ -302,6 +306,53 @@ bool he_users_logout(sqlite3 *db, const char *token) {
     int rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     return rc == SQLITE_DONE;
+}
+
+int he_users_update_profile(sqlite3 *db, int user_id, const char *full_name,
+                            const char *phone, const char *organization,
+                            HeUser *user_out, char *err_msg, size_t err_size) {
+    if (!he_validate_nonempty(full_name, 2, 100)) {
+        he_strlcpy(err_msg, "Full name must be between 2 and 100 characters.", err_size);
+        return 400;
+    }
+
+    const char *sql =
+        "UPDATE Users SET full_name = ?, phone = ?, organization = ? "
+        "WHERE id = ? AND is_active = 1;";
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        he_strlcpy(err_msg, "Database error updating profile.", err_size);
+        return 500;
+    }
+    sqlite3_bind_text(stmt, 1, full_name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, phone ? phone : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, organization ? organization : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 4, user_id);
+    int rc = sqlite3_step(stmt);
+    int changes = sqlite3_changes(db);
+    sqlite3_finalize(stmt);
+
+    if (rc != SQLITE_DONE || changes == 0) {
+        he_strlcpy(err_msg, "Active user account not found.", err_size);
+        return 404;
+    }
+
+    if (user_out) {
+        const char *q =
+            "SELECT id, full_name, email, phone, organization, role, is_active, created_at, "
+            "(SELECT COUNT(*) FROM Bookings b WHERE b.user_id = Users.id) AS booking_count "
+            "FROM Users WHERE id = ? LIMIT 1;";
+        sqlite3_stmt *st_q = NULL;
+        if (sqlite3_prepare_v2(db, q, -1, &st_q, NULL) == SQLITE_OK) {
+            sqlite3_bind_int(st_q, 1, user_id);
+            if (sqlite3_step(st_q) == SQLITE_ROW) {
+                populate_user_from_stmt(st_q, user_out);
+                user_out->booking_count = sqlite3_column_int(st_q, 8);
+            }
+            sqlite3_finalize(st_q);
+        }
+    }
+    return 200;
 }
 
 bool he_users_list_all_json(sqlite3 *db, HeStrBuf *json_out) {

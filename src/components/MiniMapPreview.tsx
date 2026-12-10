@@ -1,6 +1,5 @@
-import { useMemo, useState } from 'react';
 import { MapPin } from 'lucide-react';
-import { buildStaticMapUrl } from '../utils/staticMapUrlBuilder';
+import { LeafletMap } from './LeafletMap';
 
 interface MiniMapPreviewProps {
   hallName: string;
@@ -15,8 +14,6 @@ export function MiniMapPreview({
   latitude,
   longitude,
 }: MiniMapPreviewProps) {
-  const [imgFailed, setImgFailed] = useState(false);
-
   const hasValidCoordinates =
     Number.isFinite(latitude) &&
     Number.isFinite(longitude) &&
@@ -25,19 +22,6 @@ export function MiniMapPreview({
     latitude <= 90 &&
     longitude >= -180 &&
     longitude <= 180;
-
-  const mapUrl = useMemo(() => {
-    if (!hasValidCoordinates) return '';
-    const coord = `${latitude.toFixed(6)},${longitude.toFixed(6)}`;
-    return buildStaticMapUrl({
-      center: coord,
-      zoom: 14,
-      size: '400x140',
-      scale: 2,
-      maptype: 'roadmap',
-      markers: [`size:mid|color:0x0F766E|${coord}`],
-    });
-  }, [hasValidCoordinates, latitude, longitude]);
 
   if (!hasValidCoordinates) {
     return null;
@@ -55,24 +39,16 @@ export function MiniMapPreview({
         <span className="tabular text-slate-500 shrink-0">{coordLabel}</span>
       </div>
 
-      {mapUrl && !imgFailed ? (
-        <img
-          src={mapUrl}
-          alt={`Neighborhood street map around ${hallName} in ${location}`}
-          width={400}
-          height={140}
-          loading="lazy"
-          referrerPolicy="strict-origin-when-cross-origin"
-          onError={() => setImgFailed(true)}
-          className="w-full h-[116px] object-cover block bg-slate-100"
+      <div aria-label={`Neighborhood map for ${hallName}`}>
+        <LeafletMap
+          latitude={latitude}
+          longitude={longitude}
+          zoom={14}
+          heightClass="h-[116px] border-0 rounded-none"
+          interactive={false}
+          editable={false}
         />
-      ) : (
-        <div className="h-[116px] px-3 flex flex-col items-center justify-center gap-1 text-center bg-slate-50">
-          <MapPin className="w-4 h-4 text-teal-700" aria-hidden="true" />
-          <div className="text-xs font-medium text-slate-700">{location}</div>
-          <div className="tabular text-[11px] text-slate-500">{coordLabel}</div>
-        </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -21,10 +21,11 @@ WORKDIR /app
 COPY --from=c_builder /app/build/hallease_server /app/hallease_server
 COPY --from=ui_builder /app/dist /app/dist
 COPY src/assets ./src/assets
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data/uploads/halls
 
 ENV PORT=3000
 ENV HALLEASE_DB_PATH=/app/data/hallease.db
+ENV HALLEASE_UPLOAD_DIR=/app/data/uploads
 EXPOSE 3000
 
 CMD ["/app/hallease_server", "--webroot", "dist"]

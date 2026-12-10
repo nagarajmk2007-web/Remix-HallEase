@@ -14,19 +14,98 @@ export interface User {
 
 export type HallStatus = 'Available' | 'Maintenance' | 'Inactive';
 
+export interface HallPhoto {
+  id: number;
+  hall_id: number;
+  file_path: string;
+  caption: string;
+  is_cover: boolean;
+  file_size: number;
+  mime_type: string;
+  sort_order: number;
+  created_at: string;
+}
+
 export interface Hall {
   id: number;
   name: string;
   location: string;
+  full_address: string;
+  village_or_town: string;
+  city: string;
+  district: string;
+  state: string;
+  pin_code: string;
   capacity: number;
   price_per_hour: number;
+  price_per_day: number;
   latitude: number;
   longitude: number;
   description: string;
   facilities: string;
   image_url: string;
+  contact_name: string;
+  contact_phone: string;
+  contact_email: string;
   status: HallStatus;
   created_at: string;
+  photo_count?: number;
+  is_available?: boolean;
+  availability_status?: string;
+}
+
+export type HallSortOption =
+  | 'default'
+  | 'price_asc'
+  | 'price_desc'
+  | 'capacity_desc'
+  | 'capacity_asc'
+  | 'name_asc'
+  | 'location_asc';
+
+export type CapacityCategory = '' | 'small' | 'medium' | 'large';
+
+export interface HallSearchParams {
+  q: string;
+  state: string;
+  district: string;
+  city: string;
+  village: string;
+  pin_code: string;
+  min_price: string;
+  max_price: string;
+  min_capacity: string;
+  max_capacity: string;
+  capacity_category: CapacityCategory;
+  facilities: string[];
+  event_date: string;
+  available_only: boolean;
+  sort: HallSortOption;
+  page: number;
+  limit: number;
+}
+
+export interface HallSearchResponse {
+  halls: Hall[];
+  total: number;
+  page: number;
+  limit: number;
+  total_pages: number;
+}
+
+export interface HallSuggestion {
+  type: 'hall' | 'location';
+  hall_id: number;
+  label: string;
+  sublabel: string;
+  query: string;
+}
+
+export interface HallFilterOptions {
+  states: string[];
+  districts: string[];
+  cities: string[];
+  villages: string[];
 }
 
 export type BookingStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
@@ -48,6 +127,9 @@ export interface Booking {
   start_time: string;
   end_time: string;
   total_price: number;
+  is_emergency: boolean;
+  base_price: number;
+  emergency_charge: number;
   notes: string;
   status: BookingStatus;
   admin_remarks: string;
@@ -91,9 +173,29 @@ export interface CalendarMaintenanceWindow {
 
 export interface CalendarData {
   hall: Hall;
+  photos?: HallPhoto[];
   month: string;
   bookings: CalendarBookingSlot[];
   maintenance: CalendarMaintenanceWindow[];
+}
+
+export interface EmergencySettings {
+  is_enabled: boolean;
+  emergency_charge: number;
+  updated_at: string;
+}
+
+export interface AvailabilityQuote {
+  available: boolean;
+  reason: string;
+  is_emergency: boolean;
+  emergency_enabled: boolean;
+  is_past: boolean;
+  hours_until_start: number;
+  normal_price: number;
+  emergency_charge: number;
+  total_price: number;
+  ist_now: string;
 }
 
 export interface DashboardStats {
@@ -104,9 +206,11 @@ export interface DashboardStats {
   approved_bookings: number;
   rejected_bookings: number;
   cancelled_bookings: number;
+  emergency_bookings: number;
   upcoming_maintenance: number;
   total_users: number;
   confirmed_revenue: number;
+  emergency_revenue: number;
 }
 
 export interface AdminProfile {
@@ -123,9 +227,19 @@ export interface AdminProfile {
 export type AppView =
   | 'halls'
   | 'hall-detail'
+  | 'login'
+  | 'register'
   | 'my-bookings'
+  | 'profile'
   | 'admin-dashboard'
   | 'admin-bookings'
   | 'admin-halls'
   | 'admin-maintenance'
   | 'admin-users';
+
+export interface PendingBookingIntent {
+  hallId: number;
+  hallName?: string;
+  eventDate?: string;
+  focusBooking?: boolean;
+}

@@ -9,6 +9,8 @@
 #define HE_MAX_TEXT 2048
 #define HE_MAX_TOKEN 128
 #define HE_MAX_HASH 256
+#define HE_MAX_PHOTO_BYTES (5U * 1024U * 1024U)
+#define HE_MAX_HALL_PHOTOS 20
 
 typedef struct {
     int id;
@@ -26,16 +28,39 @@ typedef struct {
     int id;
     char name[128];
     char location[128];
+    char full_address[256];
+    char village_or_town[128];
+    char city[128];
+    char district[128];
+    char state[128];
+    char pin_code[16];
     int capacity;
     double price_per_hour;
+    double price_per_day;
     double latitude;
     double longitude;
     char description[HE_MAX_TEXT];
     char facilities[HE_MAX_STR];
     char image_url[256];
+    char contact_name[128];
+    char contact_phone[32];
+    char contact_email[128];
     char status[32]; /* "Available", "Maintenance", "Inactive" */
     char created_at[32];
+    int photo_count;
 } HeHall;
+
+typedef struct {
+    int id;
+    int hall_id;
+    char file_path[256];
+    char caption[256];
+    int is_cover;
+    int file_size;
+    char mime_type[32];
+    int sort_order;
+    char created_at[32];
+} HeHallPhoto;
 
 typedef struct {
     int id;
@@ -54,6 +79,9 @@ typedef struct {
     char start_time[16];   /* HH:MM */
     char end_time[16];     /* HH:MM */
     double total_price;
+    int is_emergency;
+    double base_price;
+    double emergency_charge;
     char notes[HE_MAX_STR];
     char status[24];       /* Pending, Approved, Rejected, Cancelled */
     char admin_remarks[HE_MAX_STR];
@@ -61,6 +89,12 @@ typedef struct {
     char created_at[32];
     char updated_at[32];
 } HeBooking;
+
+typedef struct {
+    int is_enabled;
+    double emergency_charge;
+    char updated_at[32];
+} HeEmergencySettings;
 
 typedef struct {
     int id;
@@ -84,9 +118,11 @@ typedef struct {
     int approved_bookings;
     int rejected_bookings;
     int cancelled_bookings;
+    int emergency_bookings;
     int upcoming_maintenance;
     int total_users;
     double confirmed_revenue;
+    double emergency_revenue;
 } HeDashboardStats;
 
 typedef struct {
