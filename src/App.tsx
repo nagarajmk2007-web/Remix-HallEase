@@ -1613,10 +1613,10 @@ export default function App() {
               {isEmergencyBooking && (
                 <div
                   role="status"
-                  className={`sm:col-span-2 rounded-lg border p-3.5 flex flex-col gap-2 ${
+                  className={`sm:col-span-2 rounded-lg border p-3.5 flex flex-col gap-2.5 transition-colors duration-300 ${
                     emergencyEnabled
-                      ? 'bg-amber-50 border-amber-300 text-amber-950'
-                      : 'bg-red-50 border-red-300 text-red-900'
+                      ? 'bg-amber-50 border-amber-400 text-amber-950 hallease-emergency-banner-amber'
+                      : 'bg-red-50 border-red-400 text-red-900 hallease-emergency-banner-red'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1639,6 +1639,43 @@ export default function App() {
                     Your event is scheduled within the next 24 hours. This booking qualifies as an
                     Emergency Booking, and an additional emergency charge applies.
                   </p>
+
+                  <div
+                    className={`rounded-md border px-3 py-2.5 text-xs flex flex-col gap-1.5 ${
+                      emergencyEnabled
+                        ? 'bg-white/80 border-amber-300/90 text-amber-950'
+                        : 'bg-white/80 border-red-300/90 text-red-900'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium opacity-90">
+                        Hourly Rate ({formatMoney(h.price_per_hour)}/hr &times;{' '}
+                        {estHours > 0 ? `${estHours.toFixed(1)} hrs` : '0.0 hrs'})
+                      </span>
+                      <span className="tabular font-semibold">
+                        {formatMoney(normalBookingPrice)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium opacity-90">
+                        Emergency Booking Surcharge (&le; 24 hrs IST)
+                      </span>
+                      <span className="tabular font-semibold">
+                        +{formatMoney(emergencyChargeAmount)}
+                      </span>
+                    </div>
+                    <div
+                      className={`pt-1.5 mt-0.5 border-t flex items-center justify-between gap-2 ${
+                        emergencyEnabled ? 'border-amber-200' : 'border-red-200'
+                      }`}
+                    >
+                      <span className="font-semibold">Total Payable (Hourly + Surcharge)</span>
+                      <strong className="tabular text-sm">
+                        {formatMoney(totalPayableAmount)}
+                      </strong>
+                    </div>
+                  </div>
+
                   {!emergencyEnabled && (
                     <p className="text-xs font-semibold text-red-700">
                       Emergency Booking is currently disabled by the administrator. Please choose an
