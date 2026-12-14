@@ -74,6 +74,32 @@ int main(void) {
                 strcmp(updated_prof.organization, "Civic Chorus") == 0,
                 "Authenticated user profile update persists in SQLite");
 
+    /* Dedicated Admin Login verification, wrong-password rejection, customer-role rejection, and session expiry */
+    char admin_login_tok[HE_MAX_TOKEN] = {0};
+    HeUser logged_admin;
+    rc = he_users_login_with_role(db, "admin@hallease.local", "AdminSecret#99", "admin",
+                                  admin_login_tok, sizeof(admin_login_tok), &logged_admin, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strcmp(logged_admin.role, "admin") == 0 &&
+                he_users_is_admin_record(db, logged_admin.id),
+                "Admin login succeeds with verified admin credentials and Admin record");
+
+    char rejected_tok[HE_MAX_TOKEN] = {0};
+    rc = he_users_login_with_role(db, "admin@hallease.local", "WrongPassword", "admin",
+                                  rejected_tok, sizeof(rejected_tok), NULL, err, sizeof(err));
+    ASSERT_TRUE(rc == 401 && rejected_tok[0] == '\0', "Admin login rejects wrong password with 401");
+
+    rc = he_users_login_with_role(db, "maya@neighborhood.org", "MemberPass123", "admin",
+                                  rejected_tok, sizeof(rejected_tok), NULL, err, sizeof(err));
+    ASSERT_TRUE(rc == 403 && rejected_tok[0] == '\0', "Customer account rejected on Admin Login with 403");
+
+    sqlite3_stmt *st_exp = NULL;
+    ASSERT_TRUE(sqlite3_prepare_v2(db, "UPDATE Sessions SET expires_at = datetime('now', '-5 minutes') WHERE token = ?;", -1, &st_exp, NULL) == SQLITE_OK,
+                "Prepare session expiry update");
+    sqlite3_bind_text(st_exp, 1, admin_login_tok, -1, SQLITE_TRANSIENT);
+    ASSERT_TRUE(sqlite3_step(st_exp) == SQLITE_DONE, "Mark admin session expired in SQLite");
+    sqlite3_finalize(st_exp);
+    ASSERT_TRUE(!he_users_verify_token(db, admin_login_tok, &verified), "Expired session token is rejected");
+
     printf("[3/7] Testing hall management CRUD, structured location & search...\n");
     HeHall new_hall;
     memset(&new_hall, 0, sizeof(new_hall));

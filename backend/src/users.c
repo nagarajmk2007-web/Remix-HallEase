@@ -30,10 +30,17 @@ void he_user_to_json(const HeUser *u, HeStrBuf *sb) {
     he_strbuf_append(sb, "}");
 }
 
+static void prune_expired_sessions(sqlite3 *db) {
+    if (!db) return;
+    sqlite3_exec(db, "DELETE FROM Sessions WHERE expires_at <= datetime('now');", NULL, NULL, NULL);
+}
+
 static bool create_session_token(sqlite3 *db, int user_id, const char *role,
                                  char *out_token, size_t token_size) {
     if (token_size < 65) return false;
     if (!he_generate_token(out_token, 32)) return false;
+
+    prune_expired_sessions(db);
 
     const char *sql =
         "INSERT INTO Sessions (token, user_id, role, expires_at) "
@@ -61,6 +68,21 @@ bool he_users_has_admin(sqlite3 *db, bool *has_admin_out) {
     }
     sqlite3_finalize(stmt);
     return true;
+}
+
+bool he_users_is_admin_record(sqlite3 *db, int user_id) {
+    if (!db || user_id <= 0) return false;
+    const char *sql =
+        "SELECT 1 FROM Users u "
+        "JOIN Admin a ON a.user_id = u.id "
+        "WHERE u.id = ? AND u.role = 'admin' AND u.is_active = 1 "
+        "LIMIT 1;";
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) return false;
+    sqlite3_bind_int(stmt, 1, user_id);
+    bool is_adm = (sqlite3_step(stmt) == SQLITE_ROW);
+    sqlite3_finalize(stmt);
+    return is_adm;
 }
 
 int he_users_setup_initial_admin(sqlite3 *db, const char *full_name, const char *email,
@@ -206,11 +228,16 @@ int he_users_register(sqlite3 *db, const char *full_name, const char *email,
     return 201;
 }
 
-int he_users_login(sqlite3 *db, const char *email, const char *password,
-                   char *out_token, size_t token_size,
-                   HeUser *user_out, char *err_msg, size_t err_size) {
+int he_users_login_with_role(sqlite3 *db, const char *email, const char *password,
+                             const char *required_role,
+                             char *out_token, size_t token_size,
+                             HeUser *user_out, char *err_msg, size_t err_size) {
+    bool is_admin_portal = (required_role && strcmp(required_role, "admin") == 0);
     if (!he_validate_email(email) || !password || strlen(password) == 0) {
-        he_strlcpy(err_msg, "Email and password are required.", err_size);
+        he_strlcpy(err_msg,
+                   is_admin_portal ? "Administrator email and password are required."
+                                   : "Email and password are required.",
+                   err_size);
         return 400;
     }
 
@@ -227,7 +254,10 @@ int he_users_login(sqlite3 *db, const char *email, const char *password,
 
     if (sqlite3_step(stmt) != SQLITE_ROW) {
         sqlite3_finalize(stmt);
-        he_strlcpy(err_msg, "Invalid email or password.", err_size);
+        he_strlcpy(err_msg,
+                   is_admin_portal ? "Invalid administrator email or password."
+                                   : "Invalid email or password.",
+                   err_size);
         return 401;
     }
 
@@ -238,14 +268,31 @@ int he_users_login(sqlite3 *db, const char *email, const char *password,
     u.booking_count = sqlite3_column_int(stmt, 9);
     sqlite3_finalize(stmt);
 
+    if (!he_verify_password(password, stored_hash)) {
+        he_strlcpy(err_msg,
+                   is_admin_portal ? "Invalid administrator email or password."
+                                   : "Invalid email or password.",
+                   err_size);
+        return 401;
+    }
+
     if (!u.is_active) {
         he_strlcpy(err_msg, "This account has been deactivated. Contact an administrator.", err_size);
         return 403;
     }
 
-    if (!he_verify_password(password, stored_hash)) {
-        he_strlcpy(err_msg, "Invalid email or password.", err_size);
-        return 401;
+    if (required_role && strcmp(u.role, required_role) != 0) {
+        he_strlcpy(err_msg,
+                   is_admin_portal
+                       ? "Access denied: administrator credentials are required for Admin Login."
+                       : "Please use the Admin Login portal to sign in as an administrator.",
+                   err_size);
+        return 403;
+    }
+
+    if (is_admin_portal && !he_users_is_admin_record(db, u.id)) {
+        he_strlcpy(err_msg, "Administrator record verification failed.", err_size);
+        return 403;
     }
 
     if (!create_session_token(db, u.id, u.role, out_token, token_size)) {
@@ -270,6 +317,13 @@ int he_users_login(sqlite3 *db, const char *email, const char *password,
     return 200;
 }
 
+int he_users_login(sqlite3 *db, const char *email, const char *password,
+                   char *out_token, size_t token_size,
+                   HeUser *user_out, char *err_msg, size_t err_size) {
+    return he_users_login_with_role(db, email, password, NULL,
+                                    out_token, token_size, user_out, err_msg, err_size);
+}
+
 bool he_users_verify_token(sqlite3 *db, const char *token, HeUser *user_out) {
     if (!db || !token || strlen(token) < 32) return false;
 
@@ -278,7 +332,7 @@ bool he_users_verify_token(sqlite3 *db, const char *token, HeUser *user_out) {
         "(SELECT COUNT(*) FROM Bookings b WHERE b.user_id = u.id) AS booking_count "
         "FROM Sessions s "
         "JOIN Users u ON u.id = s.user_id "
-        "WHERE s.token = ? AND s.expires_at > datetime('now') AND u.is_active = 1 "
+        "WHERE s.token = ? AND s.expires_at > datetime('now') AND u.is_active = 1 AND s.role = u.role "
         "LIMIT 1;";
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) return false;

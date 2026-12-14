@@ -20,7 +20,7 @@ sleep 1
 BASE="http://127.0.0.1:$PORT"
 
 echo "[E2E 1/9] Checking React frontend bundle, SPA entry routes & static assets..."
-for ROUTE in "/" "/home" "/halls" "/search" "/hall/1" "/login" "/register" "/my-bookings" "/profile" "/my-account" "/admin" "/admin/halls"; do
+for ROUTE in "/" "/home" "/halls" "/search" "/hall/1" "/login" "/register" "/admin/login" "/my-bookings" "/profile" "/my-account" "/admin" "/admin/halls"; do
   RCODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE$ROUTE")
   [ "$RCODE" = "200" ] || { echo "Expected 200 on $ROUTE, got $RCODE"; exit 1; }
 done
@@ -50,11 +50,25 @@ curl -fsS "$BASE/api/auth/status" | grep -q '"user":null'
 [ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/admin/dashboard")" = "401" ]
 [ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/maintenance")" = "401" ]
 
-echo "[E2E 3/9] Initializing admin & registering community member..."
+echo "[E2E 3/10] Initializing admin, testing dedicated Admin Login & registering community member..."
 ADM_RES=$(curl -fsS -c "$ADMIN_COOKIES" -X POST "$BASE/api/auth/setup-admin" \
   -H "Content-Type: application/json" \
-  -d '{"full_name":"Civic Admin","email":"admin@civic.org","phone":"555-0100","password":"AdminPass#2026"}')
+  -d '{"full_name":"Civic Admin","email":"admin@civic.org","phone":"555-0100","password":"HallEase.@123"}')
 ADM_TOK=$(printf '%s' "$ADM_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+
+# Dedicated Admin Login endpoint verification
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/admin/login" -H "Content-Type: application/json" -d '{"email":"admin@civic.org","password":"WrongPassword!"}')" = "401" ]
+ADM_LOGIN_RES=$(curl -fsS -c "$ADMIN_COOKIES" -X POST "$BASE/api/auth/admin/login" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"admin@civic.org","password":"HallEase.@123"}')
+printf '%s' "$ADM_LOGIN_RES" | grep -q '"role":"admin"'
+ADM_TOK=$(printf '%s' "$ADM_LOGIN_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+grep -q 'he_session' "$ADMIN_COOKIES"
+curl -fsS -b "$ADMIN_COOKIES" "$BASE/api/admin/dashboard" | grep -q '"admin_profile":'
+
+# Forgot password guidance validation
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/admin/forgot-password" -H "Content-Type: application/json" -d '{"email":"bad-email"}')" = "400" ]
+curl -fsS -X POST "$BASE/api/auth/admin/forgot-password" -H "Content-Type: application/json" -d '{"email":"admin@civic.org"}' | grep -q '"ok":true'
 
 USR_RES=$(curl -fsS -X POST "$BASE/api/auth/register" \
   -H "Content-Type: application/json" \
@@ -200,6 +214,9 @@ curl -fsS -b "$USER_COOKIES" -X PUT "$BASE/api/auth/profile" \
   -d '{"full_name":"Jordan Patel Updated","phone":"555-0199","organization":"Neighborhood Choir"}' | grep -q '"Jordan Patel Updated"'
 curl -fsS -b "$USER_COOKIES" "$BASE/api/auth/me" | grep -q '"Jordan Patel Updated"'
 
+# Regular member cannot log in through the Admin Login endpoint (403)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/admin/login" -H "Content-Type: application/json" -d '{"email":"jordan@community.org","password":"UserPass#123"}')" = "403" ]
+
 # Logout revokes session in SQLite and clears cookie
 curl -fsS -b "$USER_COOKIES" -c "$USER_COOKIES" -X POST "$BASE/api/auth/logout" \
   -H "X-Requested-With: HallEase-SPA" -d '{}' | grep -q '"ok":true'
@@ -277,5 +294,10 @@ NORM_BK=$(curl -fsS -H "Authorization: Bearer $USR_TOK" -X POST "$BASE/api/booki
   -d "{\"hall_id\":5,\"event_title\":\"Planned Future Summit\",\"event_type\":\"Meeting\",\"attendees\":20,\"booking_date\":\"$NORM_DATE\",\"start_time\":\"10:00\",\"end_time\":\"12:00\"}")
 printf '%s' "$NORM_BK" | grep -q '"is_emergency":false'
 printf '%s' "$NORM_BK" | grep -q '"emergency_charge":0.00'
+
+# Admin logout revokes admin session cookie & blocks subsequent /api/admin/dashboard access
+curl -fsS -b "$ADMIN_COOKIES" -c "$ADMIN_COOKIES" -X POST "$BASE/api/auth/logout" \
+  -H "X-Requested-With: HallEase-SPA" -d '{}' | grep -q '"ok":true'
+[ "$(curl -s -o /dev/null -w "%{http_code}" -b "$ADMIN_COOKIES" "$BASE/api/admin/dashboard")" = "401" ]
 
 echo "ALL HTTP END-TO-END TESTS PASSED SUCCESSFULLY."

@@ -25,8 +25,17 @@ int he_users_login(sqlite3 *db, const char *email, const char *password,
                    char *out_token, size_t token_size,
                    HeUser *user_out, char *err_msg, size_t err_size);
 
+/* Authenticate user enforcing an optional required role ('admin' or 'user') */
+int he_users_login_with_role(sqlite3 *db, const char *email, const char *password,
+                             const char *required_role,
+                             char *out_token, size_t token_size,
+                             HeUser *user_out, char *err_msg, size_t err_size);
+
 /* Verify Bearer token and load user record */
 bool he_users_verify_token(sqlite3 *db, const char *token, HeUser *user_out);
+
+/* Verify user_id belongs to an active admin in both Users and Admin tables */
+bool he_users_is_admin_record(sqlite3 *db, int user_id);
 
 /* Revoke session token */
 bool he_users_logout(sqlite3 *db, const char *token);

@@ -93,6 +93,14 @@ export const HallEaseAPI = {
   }) => request<{ token: string; user: User }>('POST', '/api/auth/register', payload),
   login: (payload: { email: string; password: string }) =>
     request<{ token: string; user: User }>('POST', '/api/auth/login', payload),
+  adminLogin: (payload: { email: string; password: string }) =>
+    request<{ token: string; user: User }>('POST', '/api/auth/admin/login', payload),
+  adminForgotPassword: (payload: { email: string }) =>
+    request<{ ok: boolean; email_delivery_configured: boolean; message: string }>(
+      'POST',
+      '/api/auth/admin/forgot-password',
+      payload
+    ),
   logout: () => request<{ ok: boolean }>('POST', '/api/auth/logout'),
   getMe: () => request<{ user: User }>('GET', '/api/auth/me'),
   updateProfile: (payload: { full_name: string; phone: string; organization: string }) =>

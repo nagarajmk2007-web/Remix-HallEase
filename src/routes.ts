@@ -25,7 +25,7 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedRo
   const sp = new URLSearchParams(search || '');
 
   if (path === '/') {
-    return { view: 'login', isRoot: true };
+    return { view: 'auth-home', isRoot: true };
   }
   if (path === '/home' || path === '/halls') {
     return { view: 'halls' };
@@ -74,6 +74,9 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedRo
     return { view: 'profile' };
   }
 
+  if (path === '/admin/login') {
+    return { view: 'admin-login' };
+  }
   if (path === '/admin') {
     return { view: 'admin-dashboard' };
   }
@@ -90,7 +93,7 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedRo
     return { view: 'admin-users' };
   }
 
-  return { view: 'login', canonicalPath: '/login' };
+  return { view: 'auth-home', canonicalPath: '/' };
 }
 
 export function buildUrlForView(
@@ -123,6 +126,8 @@ export function buildUrlForView(
       const qs = sp.toString();
       return `/hall/${hid}${qs ? `?${qs}` : ''}`;
     }
+    case 'auth-home':
+      return '/';
     case 'login':
     case 'register': {
       const base = view === 'login' ? '/login' : '/register';
@@ -133,6 +138,8 @@ export function buildUrlForView(
       if (pb.eventDate) sp.set('date', pb.eventDate);
       return `${base}?${sp.toString()}`;
     }
+    case 'admin-login':
+      return '/admin/login';
     case 'my-bookings':
       return '/my-bookings';
     case 'profile':

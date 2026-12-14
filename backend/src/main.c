@@ -210,7 +210,8 @@ static bool require_auth(struct mg_connection *c, struct mg_http_message *hm,
         send_error(c, 403, "CSRF verification failed.");
         return false;
     }
-    if (admin_required && strcmp(user_out->role, "admin") != 0) {
+    if (admin_required &&
+        (strcmp(user_out->role, "admin") != 0 || !he_users_is_admin_record(db, user_out->id))) {
         send_error(c, 403, "Administrator access required.");
         return false;
     }
@@ -378,7 +379,7 @@ static void handle_api(struct mg_connection *c, struct mg_http_message *hm, HeSe
         return;
     }
 
-    /* Login */
+    /* Login (Customer / General) */
     if (mg_match(hm->uri, mg_str("/api/auth/login"), NULL) && method_is(hm, "POST")) {
         char email[128], password[130];
         json_copy_str(hm->body, "$.email", email, sizeof(email));
@@ -402,6 +403,50 @@ static void handle_api(struct mg_connection *c, struct mg_http_message *hm, HeSe
         build_session_cookie_headers(hm, token, 604800, hdrs, sizeof(hdrs));
         mg_http_reply(c, 200, hdrs, "%s", sb.data);
         he_strbuf_free(&sb);
+        return;
+    }
+
+    /* Admin Login (Strictly role='admin' verified against Users + Admin tables) */
+    if (mg_match(hm->uri, mg_str("/api/auth/admin/login"), NULL) && method_is(hm, "POST")) {
+        char email[128], password[130];
+        json_copy_str(hm->body, "$.email", email, sizeof(email));
+        json_copy_str(hm->body, "$.password", password, sizeof(password));
+
+        char token[HE_MAX_TOKEN] = {0}, err[256] = {0};
+        HeUser u;
+        int code = he_users_login_with_role(db, email, password, "admin",
+                                            token, sizeof(token), &u, err, sizeof(err));
+        if (code != 200) {
+            send_error(c, code, err);
+            return;
+        }
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 512);
+        he_strbuf_append(&sb, "{\"token\":");
+        he_strbuf_append_json_str(&sb, token);
+        he_strbuf_append(&sb, ",\"user\":");
+        he_user_to_json(&u, &sb);
+        he_strbuf_append(&sb, "}");
+        char hdrs[512];
+        build_session_cookie_headers(hm, token, 604800, hdrs, sizeof(hdrs));
+        mg_http_reply(c, 200, hdrs, "%s", sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* Admin Forgot Password guidance (non-enumerating, no unauthenticated reset) */
+    if (mg_match(hm->uri, mg_str("/api/auth/admin/forgot-password"), NULL) && method_is(hm, "POST")) {
+        char email[128];
+        json_copy_str(hm->body, "$.email", email, sizeof(email));
+        if (!he_validate_email(email)) {
+            send_error(c, 400, "Please enter a valid administrator email address.");
+            return;
+        }
+        send_json(c, 200,
+                  "{\"ok\":true,\"email_delivery_configured\":false,"
+                  "\"message\":\"Automated password-reset email delivery is not enabled on this server. "
+                  "To recover administrator access, contact your system administrator or configure "
+                  "HALLEASE_ADMIN_EMAIL / HALLEASE_ADMIN_PASSWORD in the backend environment before startup.\"}");
         return;
     }
 

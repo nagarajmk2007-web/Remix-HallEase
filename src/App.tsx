@@ -112,11 +112,19 @@ const DEFAULT_SEARCH_PARAMS: HallSearchParams = {
   limit: 6,
 };
 
+function isUnauthView(
+  v: AppView
+): v is 'auth-home' | 'login' | 'register' | 'admin-login' {
+  return v === 'auth-home' || v === 'login' || v === 'register' || v === 'admin-login';
+}
+
 const VIEW_BREADCRUMBS: Record<AppView, string> = {
+  'auth-home': 'Account Access / Portal Selection',
   halls: 'Community Portal / Browse Halls',
   'hall-detail': 'Community Portal / Hall Availability & Booking',
-  login: 'Account Access / Sign In',
+  login: 'Account Access / Customer Login',
   register: 'Account Access / Create Account',
+  'admin-login': 'Administration / Admin Login',
   'my-bookings': 'Community Portal / My Bookings',
   profile: 'Community Portal / My Profile',
   'admin-dashboard': 'Administration / Dashboard',
@@ -314,7 +322,7 @@ function HallCard({
 }
 
 export default function App() {
-  const [view, setView] = useState<AppView>('login');
+  const [view, setView] = useState<AppView>('auth-home');
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [adminExists, setAdminExists] = useState(true);
@@ -396,7 +404,10 @@ export default function App() {
   }, []);
 
   const clearClientSession = useCallback(
-    (toastMsg?: string, targetAuthView: 'login' | 'register' = 'login') => {
+    (
+      toastMsg?: string,
+      targetAuthView: 'auth-home' | 'login' | 'register' | 'admin-login' = 'auth-home'
+    ) => {
       setAuthToken(null);
       setUser(null);
       setHalls([]);
@@ -428,8 +439,8 @@ export default function App() {
       setConfirmTarget(null);
       setIsMobileMenuOpen(false);
       setView(targetAuthView);
-      const authPath = targetAuthView === 'register' ? '/register' : '/login';
-      if (window.location.pathname !== authPath) {
+      const authPath = buildUrlForView(targetAuthView);
+      if (window.location.pathname + window.location.search !== authPath) {
         window.history.replaceState(null, '', authPath);
       }
       if (toastMsg) {
@@ -603,8 +614,15 @@ export default function App() {
       }
 
       if (!authedUser) {
-        const authView: 'login' | 'register' = initial.view === 'register' ? 'register' : 'login';
-        const authPath = authView === 'register' ? '/register' : '/login';
+        let authView: 'auth-home' | 'login' | 'register' | 'admin-login' = 'auth-home';
+        if (initial.view === 'admin-login' || initial.view.startsWith('admin-')) {
+          authView = 'admin-login';
+        } else if (initial.view === 'login') {
+          authView = 'login';
+        } else if (initial.view === 'register') {
+          authView = 'register';
+        }
+        const authPath = buildUrlForView(authView);
         setView(authView);
         if (window.location.pathname + window.location.search !== authPath) {
           window.history.replaceState(null, '', authPath);
@@ -614,12 +632,7 @@ export default function App() {
       }
 
       let targetView: AppView = initial.view;
-      if (
-        initial.isRoot ||
-        initial.view === 'login' ||
-        initial.view === 'register' ||
-        initial.canonicalPath
-      ) {
+      if (initial.isRoot || isUnauthView(initial.view) || initial.canonicalPath) {
         targetView = authedUser.role === 'admin' ? 'admin-dashboard' : 'halls';
       } else if (initial.view.startsWith('admin-') && authedUser.role !== 'admin') {
         targetView = 'halls';
@@ -705,21 +718,26 @@ export default function App() {
       let resolvedView = nextView;
 
       if (!activeUser) {
-        if (resolvedView !== 'login' && resolvedView !== 'register') {
-          resolvedView = 'login';
+        if (resolvedView.startsWith('admin-')) {
+          resolvedView = 'admin-login';
+        } else if (!isUnauthView(resolvedView)) {
+          resolvedView = 'auth-home';
         }
         setView(resolvedView);
-        const authPath = resolvedView === 'register' ? '/register' : '/login';
+        const authPath = buildUrlForView(resolvedView);
         if (!opts?.skipPushState && window.location.pathname + window.location.search !== authPath) {
           window.history.pushState(null, '', authPath);
-        } else if (opts?.skipPushState && window.location.pathname !== authPath) {
+        } else if (
+          opts?.skipPushState &&
+          window.location.pathname + window.location.search !== authPath
+        ) {
           window.history.replaceState(null, '', authPath);
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
 
-      if (resolvedView === 'login' || resolvedView === 'register') {
+      if (isUnauthView(resolvedView)) {
         resolvedView = activeUser.role === 'admin' ? 'admin-dashboard' : 'halls';
       }
 
@@ -876,7 +894,7 @@ export default function App() {
     } catch {
       // Ignore logout network error
     }
-    clearClientSession(undefined, 'login');
+    clearClientSession(undefined, 'auth-home');
     pushToast('Signed out cleanly.', 'success');
   };
 
@@ -2842,7 +2860,7 @@ export default function App() {
         </div>
       ) : !user ? (
         <AuthPageView
-          mode={view === 'register' ? 'register' : 'login'}
+          mode={isUnauthView(view) ? view : 'auth-home'}
           adminExists={adminExists}
           onSwitchMode={(nextMode) => navigate(nextMode)}
           onSuccess={handleAuthSuccess}

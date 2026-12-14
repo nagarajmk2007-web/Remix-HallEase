@@ -225,10 +225,12 @@ export interface AdminProfile {
 }
 
 export type AppView =
+  | 'auth-home'
   | 'halls'
   | 'hall-detail'
   | 'login'
   | 'register'
+  | 'admin-login'
   | 'my-bookings'
   | 'profile'
   | 'admin-dashboard'
