@@ -3,6 +3,7 @@ import {
   Building2,
   CalendarCheck,
   CheckSquare,
+  KeyRound,
   Landmark,
   LayoutGrid,
   Menu,
@@ -45,6 +46,7 @@ const ADMIN_NAV: NavItemConfig[] = [
   { id: 'admin-dashboard', label: 'Dashboard', icon: LayoutGrid },
   { id: 'admin-bookings', label: 'Booking Requests', icon: CheckSquare },
   { id: 'admin-halls', label: 'Manage Halls', icon: Landmark },
+  { id: 'admin-owners', label: 'Hall Owners', icon: KeyRound },
   { id: 'admin-maintenance', label: 'Maintenance', icon: Wrench },
   { id: 'admin-users', label: 'User Directory', icon: Users },
 ];

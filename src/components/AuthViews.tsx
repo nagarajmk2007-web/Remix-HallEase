@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   HelpCircle,
+  KeyRound,
   Lock,
   Mail,
   Phone,
@@ -14,16 +15,17 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { HallEaseAPI, setAuthToken } from '../api';
-import type { AppView, User } from '../types';
+import type { AppView, Hall, HallOwner, User } from '../types';
 import { StatusLabel } from './StatusLabel';
 
-export type AuthPageMode = 'auth-home' | 'login' | 'register' | 'admin-login';
+export type AuthPageMode = 'auth-home' | 'login' | 'register' | 'admin-login' | 'owner-login';
 
 interface AuthPageViewProps {
   mode: AuthPageMode;
   adminExists: boolean;
   onSwitchMode: (mode: AuthPageMode) => void;
   onSuccess: (user: User, isSetupAdmin?: boolean) => void;
+  onOwnerSuccess: (owner: HallOwner, hall: Hall) => void;
 }
 
 export function AuthPageView({
@@ -31,6 +33,7 @@ export function AuthPageView({
   adminExists,
   onSwitchMode,
   onSuccess,
+  onOwnerSuccess,
 }: AuthPageViewProps) {
   const [showAdminSetup, setShowAdminSetup] = useState(false);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
@@ -46,6 +49,10 @@ export function AuthPageView({
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPass, setAdminPass] = useState('');
   const [showAdminPass, setShowAdminPass] = useState(false);
+
+  const [ownerHallId, setOwnerHallId] = useState('');
+  const [ownerPass, setOwnerPass] = useState('');
+  const [showOwnerPass, setShowOwnerPass] = useState(false);
 
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
@@ -95,6 +102,24 @@ export function AuthPageView({
       onSuccess(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Administrator sign in failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOwnerLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const res = await HallEaseAPI.ownerLogin({
+        hall_id: ownerHallId.trim().toUpperCase(),
+        password: ownerPass,
+      });
+      setAuthToken(res.token);
+      onOwnerSuccess(res.owner, res.hall);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Hall Owner sign in failed.');
     } finally {
       setBusy(false);
     }
@@ -263,7 +288,7 @@ export function AuthPageView({
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center px-4 py-8 sm:px-6">
-      <div className={`w-full mx-auto ${isPortalLanding ? 'max-w-[760px]' : 'max-w-[500px]'}`}>
+      <div className={`w-full mx-auto ${isPortalLanding ? 'max-w-[1040px]' : 'max-w-[500px]'}`}>
         <div className="flex items-center justify-center gap-2.5 mb-6">
           <div className="w-10 h-10 rounded-lg bg-teal-700 text-white flex items-center justify-center shadow-xs">
             <Building2 className="w-5 h-5" aria-hidden="true" />
@@ -306,13 +331,13 @@ export function AuthPageView({
                 <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
                   Choose Your HallEase Portal
                 </h1>
-                <p className="mt-1.5 text-sm text-slate-500 max-w-[52ch] mx-auto">
-                  Select Customer Login to browse venues and reserve dates, or Admin Login to
-                  access facility management and booking operations.
+                <p className="mt-1.5 text-sm text-slate-500 max-w-[58ch] mx-auto">
+                  Select Customer Login to browse venues and book dates, Admin Login for facility
+                  administration, or Hall Owner Login to manage your assigned hall.
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <article className="border border-slate-200 rounded-xl p-5 bg-slate-50/70 flex flex-col justify-between gap-4 hover:border-teal-700/40 transition-colors">
                   <div>
                     <div className="w-10 h-10 rounded-lg bg-teal-50 border border-teal-700/20 text-teal-700 flex items-center justify-center mb-3">
@@ -343,6 +368,32 @@ export function AuthPageView({
                   </div>
                 </article>
 
+                <article className="border border-slate-200 rounded-xl p-5 bg-slate-50/70 flex flex-col justify-between gap-4 hover:border-amber-600/40 transition-colors">
+                  <div>
+                    <div className="w-10 h-10 rounded-lg bg-amber-50 border border-amber-600/25 text-amber-800 flex items-center justify-center mb-3">
+                      <KeyRound className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                    <h2 className="text-lg font-semibold text-slate-900">Hall Owner Login</h2>
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                      Dedicated portal for assigned hall owners to view bookings for their hall,
+                      upload photos, and update venue details.
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => onSwitchMode('owner-login')}
+                      className="w-full min-h-[42px] px-4 py-2 rounded-md bg-amber-700 text-white text-sm font-semibold hover:bg-amber-800 inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>Hall Owner Login</span>
+                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                    <div className="min-h-[38px] px-3 py-1.5 rounded-md border border-slate-200 bg-white text-[11px] text-slate-500 flex items-center justify-center text-center">
+                      Sign in with assigned Hall ID (e.g. HALL001)
+                    </div>
+                  </div>
+                </article>
+
                 <article className="border border-slate-200 rounded-xl p-5 bg-slate-50/70 flex flex-col justify-between gap-4 hover:border-slate-400 transition-colors">
                   <div>
                     <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center mb-3">
@@ -350,8 +401,8 @@ export function AuthPageView({
                     </div>
                     <h2 className="text-lg font-semibold text-slate-900">Admin Login</h2>
                     <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                      Restricted administrator portal for managing halls, photos, locations,
-                      booking approvals, and maintenance windows.
+                      Restricted administrator portal for managing halls, owners, photos, booking
+                      approvals, and maintenance windows.
                     </p>
                   </div>
                   <div className="flex flex-col gap-2 pt-2">
@@ -388,6 +439,117 @@ export function AuthPageView({
                   </button>
                 </div>
               )}
+            </>
+          ) : mode === 'owner-login' ? (
+            <>
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <button
+                  type="button"
+                  onClick={() => onSwitchMode('auth-home')}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>All Login Options</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchMode('login')}
+                  className="text-xs font-semibold text-teal-700 hover:text-teal-800 cursor-pointer"
+                >
+                  Customer Login
+                </button>
+              </div>
+
+              <div className="mb-5 pb-4 border-b border-slate-200">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-600/25 px-2.5 py-1 rounded-md mb-2">
+                  <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Dedicated Hall Owner Portal</span>
+                </div>
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                  Hall Owner Login
+                </h1>
+                <p className="mt-1 text-xs text-slate-500">
+                  Sign in with your assigned Hall ID and individually assigned password to view
+                  and manage only your hall.
+                </p>
+              </div>
+
+              <form onSubmit={handleOwnerLogin} className="grid grid-cols-1 gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    className="text-xs font-semibold text-slate-700"
+                    htmlFor="owner-login-hall-id"
+                  >
+                    Hall ID
+                  </label>
+                  <input
+                    id="owner-login-hall-id"
+                    type="text"
+                    required
+                    autoComplete="username"
+                    value={ownerHallId}
+                    onChange={(e) => setOwnerHallId(e.target.value.toUpperCase())}
+                    placeholder="e.g., HALL001"
+                    className="min-h-[42px] px-3 py-2 border border-slate-300 rounded-md text-sm uppercase tracking-wide tabular"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    className="text-xs font-semibold text-slate-700"
+                    htmlFor="owner-login-password"
+                  >
+                    Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="owner-login-password"
+                      type={showOwnerPass ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      value={ownerPass}
+                      onChange={(e) => setOwnerPass(e.target.value)}
+                      placeholder="Enter your assigned password"
+                      className="w-full min-h-[42px] pl-3 pr-11 py-2 border border-slate-300 rounded-md text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowOwnerPass((prev) => !prev)}
+                      aria-label={showOwnerPass ? 'Hide password' : 'Show password'}
+                      aria-pressed={showOwnerPass}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {showOwnerPass ? (
+                        <EyeOff className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="px-3 py-2 rounded-md bg-red-50 text-red-700 text-xs font-medium"
+                  >
+                    {error}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full min-h-[44px] px-4 py-2 rounded-md bg-amber-700 text-white text-sm font-semibold hover:bg-amber-800 disabled:opacity-55 cursor-pointer"
+                >
+                  {busy ? 'Verifying Hall Owner...' : 'Login to Hall Owner Portal'}
+                </button>
+
+                <div className="pt-3 border-t border-slate-200 text-xs text-slate-500">
+                  Credentials are issued and reset by your HallEase administrator under{' '}
+                  <strong className="font-semibold text-slate-700">Admin → Hall Owners</strong>.
+                </div>
+              </form>
             </>
           ) : mode === 'admin-login' ? (
             <>

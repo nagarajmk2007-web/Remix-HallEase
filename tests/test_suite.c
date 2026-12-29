@@ -6,6 +6,7 @@
 #include "bookings.h"
 #include "maintenance.h"
 #include "admin.h"
+#include "owners.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -186,20 +187,20 @@ int main(void) {
     printf("[5/7] Testing booking creation, server pricing & double-booking prevention...\n");
     HeBooking b1;
     rc = he_bookings_create(db, member.id, created_hall.id, "Neighborhood Design Meetup",
-                            "Workshop", 60, "2026-12-22", "10:00", "13:00",
+                            "Workshop", 60, "2027-01-22", "10:00", "13:00",
                             "Need chairs in U-shape.", &b1, err, sizeof(err));
     ASSERT_TRUE(rc == 201, "First booking succeeds");
     ASSERT_TRUE(b1.total_price == 255.0, "Server calculates 3 hours * 85 = 255");
 
     HeBooking b_conflict;
     rc = he_bookings_create(db, member.id, created_hall.id, "Overlapping Session",
-                            "Meeting", 30, "2026-12-22", "12:00", "15:00",
+                            "Meeting", 30, "2027-01-22", "12:00", "15:00",
                             "", &b_conflict, err, sizeof(err));
     ASSERT_TRUE(rc == 409, "Overlapping booking rejected with 409 Conflict");
 
     HeBooking b2;
     rc = he_bookings_create(db, member.id, created_hall.id, "Afternoon Book Club",
-                            "Community Gathering", 40, "2026-12-22", "13:00", "15:00",
+                            "Community Gathering", 40, "2027-01-22", "13:00", "15:00",
                             "", &b2, err, sizeof(err));
     ASSERT_TRUE(rc == 201, "Adjacent non-overlapping slot succeeds");
 
@@ -212,18 +213,18 @@ int main(void) {
 
     HeMaintenance m_conflict;
     rc = he_maintenance_create(db, created_hall.id, "Floor Waxing", "Annual waxing",
-                               "2026-12-22", "2026-12-23", admin_user.id,
+                               "2027-01-22", "2027-01-23", admin_user.id,
                                &m_conflict, err, sizeof(err));
     ASSERT_TRUE(rc == 409, "Maintenance overlapping approved booking rejected");
 
     HeMaintenance m_ok;
     rc = he_maintenance_create(db, created_hall.id, "Lighting Upgrade", "LED retrofit",
-                               "2026-12-26", "2026-12-27", admin_user.id,
+                               "2027-01-26", "2027-01-27", admin_user.id,
                                &m_ok, err, sizeof(err));
     ASSERT_TRUE(rc == 201, "Maintenance on clear dates succeeds");
 
     rc = he_bookings_create(db, member.id, created_hall.id, "Blocked Holiday Party",
-                            "Party", 50, "2026-12-26", "14:00", "17:00",
+                            "Party", 50, "2027-01-26", "14:00", "17:00",
                             "", &b_conflict, err, sizeof(err));
     ASSERT_TRUE(rc == 409, "Booking during scheduled maintenance rejected with 409");
 
@@ -280,26 +281,26 @@ int main(void) {
                 strstr(sjson.data, "Riverfront Studio Annex") == NULL,
                 "Combined price + large capacity + multi-facility search returns matching venues");
 
-    /* Event date availability check: 2026-12-22 has approved booking b1 on created_hall */
+    /* Event date availability check: 2027-01-22 has approved booking b1 on created_hall */
     he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
     memset(&sp, 0, sizeof(sp));
     he_strlcpy(sp.query, "Riverfront", sizeof(sp.query));
-    he_strlcpy(sp.event_date, "2026-12-22", sizeof(sp.event_date));
+    he_strlcpy(sp.event_date, "2027-01-22", sizeof(sp.event_date));
     sp.page = 1; sp.limit = 6;
     rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
     ASSERT_TRUE(rc == 200 && strstr(sjson.data, "\"total\":0") != NULL,
                 "Search by event_date excludes hall with existing approved booking");
 
-    /* Event date maintenance check: 2026-12-26 has Scheduled maintenance m_ok on created_hall */
+    /* Event date maintenance check: 2027-01-26 has Scheduled maintenance m_ok on created_hall */
     he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
-    he_strlcpy(sp.event_date, "2026-12-26", sizeof(sp.event_date));
+    he_strlcpy(sp.event_date, "2027-01-26", sizeof(sp.event_date));
     rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
     ASSERT_TRUE(rc == 200 && strstr(sjson.data, "\"total\":0") != NULL,
                 "Search by event_date excludes hall with scheduled maintenance");
 
-    /* Clear date 2026-12-29 makes created_hall available again */
+    /* Clear date 2027-01-29 makes created_hall available again */
     he_strbuf_free(&sjson); he_strbuf_init(&sjson, 2048);
-    he_strlcpy(sp.event_date, "2026-12-29", sizeof(sp.event_date));
+    he_strlcpy(sp.event_date, "2027-01-29", sizeof(sp.event_date));
     rc = he_halls_search_json(db, &sp, &sjson, err, sizeof(err));
     ASSERT_TRUE(rc == 200 && strstr(sjson.data, "Riverfront Studio Annex") != NULL,
                 "Search by open event_date returns available hall");
@@ -450,6 +451,132 @@ int main(void) {
     ASSERT_TRUE(rc == 200, "Admin approves emergency booking");
     ASSERT_TRUE(he_admin_get_stats(db, &stats) && stats.emergency_bookings == 2 && stats.emergency_revenue == 2000.0,
                 "Dashboard stats tally emergency bookings and approved emergency surcharge revenue");
+
+    printf("[10/10] Testing Hall Owner Portal, PBKDF2 login & strict single-hall isolation...\n");
+    HeHall h1, h2;
+    ASSERT_TRUE(he_halls_get_by_id(db, 1, &h1) && strcmp(h1.hall_code, "HALL001") == 0,
+                "Seeded hall 1 assigned hall_code HALL001");
+    ASSERT_TRUE(he_halls_get_by_id(db, 2, &h2) && strcmp(h2.hall_code, "HALL002") == 0,
+                "Seeded hall 2 assigned hall_code HALL002");
+
+    HeHallOwner ow1, ow2;
+    rc = he_owners_create_or_assign(db, 1, "HALL001", "Arjun Mehta", "arjun@hall1.org",
+                                    "+91-98450-11111", "OwnerOne#2026", &ow1, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && ow1.hall_id == 1 && strcmp(ow1.hall_code, "HALL001") == 0,
+                "Admin creates Hall Owner 1 for HALL001");
+
+    rc = he_owners_create_or_assign(db, 2, "HALL002", "Priya Nair", "priya@hall2.org",
+                                    "+91-98450-22222", "OwnerTwo#2026", &ow2, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && ow2.hall_id == 2 && strcmp(ow2.hall_code, "HALL002") == 0,
+                "Admin creates Hall Owner 2 for HALL002");
+
+    char ow1_tok[HE_MAX_TOKEN] = {0}, ow2_tok[HE_MAX_TOKEN] = {0}, ow_bad_tok[HE_MAX_TOKEN] = {0};
+    HeHallOwner ow_ver;
+    rc = he_owners_login(db, "hall001", "WrongPass!", ow_bad_tok, sizeof(ow_bad_tok),
+                         &ow_ver, NULL, err, sizeof(err));
+    ASSERT_TRUE(rc == 401 && ow_bad_tok[0] == '\0', "Owner login rejects wrong password with 401");
+
+    rc = he_owners_login(db, "hall001", "OwnerOne#2026", ow1_tok, sizeof(ow1_tok),
+                         &ow_ver, NULL, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && ow_ver.hall_id == 1 && strcmp(ow_ver.hall_code, "HALL001") == 0,
+                "Owner 1 login succeeds (case-insensitive Hall ID)");
+
+    rc = he_owners_login(db, "HALL002", "OwnerTwo#2026", ow2_tok, sizeof(ow2_tok),
+                         &ow_ver, NULL, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && ow_ver.hall_id == 2 && strcmp(ow_ver.hall_code, "HALL002") == 0,
+                "Owner 2 login succeeds");
+
+    /* Session isolation: owner token must NEVER authenticate as a customer/admin */
+    ASSERT_TRUE(!he_users_verify_token(db, ow1_tok, &verified),
+                "OwnerSessions token rejected by customer/admin session verifier");
+    ASSERT_TRUE(he_owners_verify_token(db, ow1_tok, &ow_ver) && ow_ver.hall_id == 1,
+                "OwnerSessions token verifies Owner 1 and HALL001");
+    ASSERT_TRUE(he_owners_verify_hall_access(db, ow1.id, 1),
+                "Owner 1 allowed access to HALL001");
+    ASSERT_TRUE(!he_owners_verify_hall_access(db, ow1.id, 2),
+                "Owner 1 denied access to HALL002");
+
+    /* Distinct bookings on HALL001 and HALL002 */
+    HeBooking b_h1, b_h2;
+    rc = he_bookings_create(db, member.id, 1, "HALL001 Exclusive Gala", "Reception",
+                            100, "2027-01-24", "10:00", "12:00", "Decor set", &b_h1, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && strcmp(b_h1.hall_code, "HALL001") == 0 &&
+                strcmp(b_h1.payment_status, "Pending") == 0,
+                "Booking on HALL001 carries hall_code and default payment_status");
+
+    rc = he_bookings_create(db, member.id, 2, "HALL002 Exclusive Seminar", "Seminar",
+                            40, "2027-01-24", "14:00", "16:00", "Projector", &b_h2, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && strcmp(b_h2.hall_code, "HALL002") == 0,
+                "Booking on HALL002 created");
+
+    /* Strict booking visibility isolation */
+    HeStrBuf ow_json;
+    he_strbuf_init(&ow_json, 4096);
+    rc = he_owners_list_bookings_json(db, 1, "all", "", "", "", "", &ow_json, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(ow_json.data, "HALL001 Exclusive Gala") != NULL &&
+                strstr(ow_json.data, "HALL002 Exclusive Seminar") == NULL,
+                "Owner 1 sees ONLY HALL001 bookings");
+    he_strbuf_free(&ow_json);
+
+    he_strbuf_init(&ow_json, 4096);
+    rc = he_owners_list_bookings_json(db, 2, "all", "", "", "", "", &ow_json, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(ow_json.data, "HALL002 Exclusive Seminar") != NULL &&
+                strstr(ow_json.data, "HALL001 Exclusive Gala") == NULL,
+                "Owner 2 sees ONLY HALL002 bookings");
+    he_strbuf_free(&ow_json);
+
+    /* Specific date, daily, weekly, monthly, and search filters */
+    he_strbuf_init(&ow_json, 4096);
+    rc = he_owners_list_bookings_json(db, 1, "daily", "2027-01-24", "", "", "", &ow_json, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(ow_json.data, "HALL001 Exclusive Gala") != NULL,
+                "Owner daily filter returns matching event");
+    he_strbuf_free(&ow_json);
+
+    he_strbuf_init(&ow_json, 4096);
+    rc = he_owners_list_bookings_json(db, 1, "weekly", "2027-01-23", "", "", "", &ow_json, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(ow_json.data, "HALL001 Exclusive Gala") != NULL,
+                "Owner weekly filter returns matching event");
+    he_strbuf_free(&ow_json);
+
+    he_strbuf_init(&ow_json, 4096);
+    rc = he_owners_list_bookings_json(db, 1, "monthly", "2027-01-01", "", "", "", &ow_json, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(ow_json.data, "HALL001 Exclusive Gala") != NULL,
+                "Owner monthly filter returns matching event");
+    he_strbuf_free(&ow_json);
+
+    he_strbuf_init(&ow_json, 4096);
+    rc = he_owners_list_bookings_json(db, 1, "all", "", "2027-01-24", "", b_h1.booking_code, &ow_json, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strstr(ow_json.data, "HALL001 Exclusive Gala") != NULL,
+                "Owner search by exact booking code returns matching booking");
+    he_strbuf_free(&ow_json);
+
+    /* Cross-hall mutation attempts MUST fail with 403 */
+    HeBooking dummy_b;
+    rc = he_owners_decide_booking(db, 1, b_h2.id, "Approved", "Cross-hall attempt", &dummy_b, err, sizeof(err));
+    ASSERT_TRUE(rc == 403, "Owner 1 cannot approve HALL002 booking (403)");
+    rc = he_owners_update_payment_status(db, 1, b_h2.id, "Paid", &dummy_b, err, sizeof(err));
+    ASSERT_TRUE(rc == 403, "Owner 1 cannot change payment status on HALL002 booking (403)");
+
+    /* Own-hall decision & payment status update succeed */
+    rc = he_owners_decide_booking(db, 1, b_h1.id, "Approved", "Ready for setup", &dummy_b, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strcmp(dummy_b.status, "Approved") == 0,
+                "Owner 1 approves own HALL001 booking");
+    rc = he_owners_update_payment_status(db, 1, b_h1.id, "Paid", &dummy_b, err, sizeof(err));
+    ASSERT_TRUE(rc == 200 && strcmp(dummy_b.payment_status, "Paid") == 0,
+                "Owner 1 updates payment status on HALL001 booking");
+
+    /* Owner deactivation immediately revokes token & blocks login */
+    rc = he_owners_set_active(db, ow2.id, 0, err, sizeof(err));
+    ASSERT_TRUE(rc == 200, "Admin deactivates Owner 2");
+    ASSERT_TRUE(!he_owners_verify_token(db, ow2_tok, &ow_ver),
+                "Deactivated Owner 2 session token immediately revoked");
+    rc = he_owners_login(db, "HALL002", "OwnerTwo#2026", ow_bad_tok, sizeof(ow_bad_tok),
+                         &ow_ver, NULL, err, sizeof(err));
+    ASSERT_TRUE(rc == 403, "Deactivated Owner 2 login blocked with 403");
+
+    /* Owner logout revokes OwnerSessions token */
+    ASSERT_TRUE(he_owners_logout(db, ow1_tok), "Owner 1 logout succeeds");
+    ASSERT_TRUE(!he_owners_verify_token(db, ow1_tok, &ow_ver), "Logged out Owner 1 token invalid");
 
     he_db_close(db);
     unlink(test_db);

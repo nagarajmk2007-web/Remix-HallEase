@@ -6,11 +6,17 @@ import { buildGoogleMapsDirectionsUrl, LeafletMap } from './LeafletMap';
 
 interface HallLocationModalProps {
   hall: Hall;
+  mode?: 'admin' | 'owner';
   onClose: () => void;
   onSaved: (hall: Hall) => void;
 }
 
-export function HallLocationModal({ hall, onClose, onSaved }: HallLocationModalProps) {
+export function HallLocationModal({
+  hall,
+  mode = 'admin',
+  onClose,
+  onSaved,
+}: HallLocationModalProps) {
   const [name, setName] = useState(hall.name || '');
   const [location, setLocation] = useState(hall.location || '');
   const [fullAddress, setFullAddress] = useState(hall.full_address || '');
@@ -69,7 +75,7 @@ export function HallLocationModal({ hall, onClose, onSaved }: HallLocationModalP
     setError('');
     setBusy(true);
     try {
-      const res = await HallEaseAPI.updateHallLocation(hall.id, {
+      const payload = {
         name: name.trim(),
         location: location.trim(),
         full_address: fullAddress.trim(),
@@ -80,7 +86,11 @@ export function HallLocationModal({ hall, onClose, onSaved }: HallLocationModalP
         pin_code: pinCode.trim(),
         latitude: Number(latitude),
         longitude: Number(longitude),
-      });
+      };
+      const res =
+        mode === 'owner'
+          ? await HallEaseAPI.ownerUpdateHallLocation(payload)
+          : await HallEaseAPI.updateHallLocation(hall.id, payload);
       onSaved(res.hall);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update hall location.');

@@ -33,6 +33,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { ApiError, HallEaseAPI, setAuthToken } from './api';
+import { AdminOwnersView } from './components/AdminOwnersView';
 import { AppShell } from './components/AppShell';
 import { AuthPageView, ProfileView } from './components/AuthViews';
 import { CalendarPanel } from './components/CalendarPanel';
@@ -50,6 +51,7 @@ import {
   HallFormModal,
   MaintenanceModal,
 } from './components/Modals';
+import { OwnerPortalView } from './components/OwnerPortalView';
 import { SearchFilterBar } from './components/SearchFilterBar';
 import { StatusLabel } from './components/StatusLabel';
 import { buildUrlForView, parseLocationToRoute } from './routes';
@@ -63,10 +65,12 @@ import type {
   EmergencySettings,
   Hall,
   HallFilterOptions,
+  HallOwner,
   HallPhoto,
   HallSearchParams,
   HallSortOption,
   Maintenance,
+  OwnerPortalTab,
   User,
 } from './types';
 
@@ -114,8 +118,14 @@ const DEFAULT_SEARCH_PARAMS: HallSearchParams = {
 
 function isUnauthView(
   v: AppView
-): v is 'auth-home' | 'login' | 'register' | 'admin-login' {
-  return v === 'auth-home' || v === 'login' || v === 'register' || v === 'admin-login';
+): v is 'auth-home' | 'login' | 'register' | 'admin-login' | 'owner-login' {
+  return (
+    v === 'auth-home' ||
+    v === 'login' ||
+    v === 'register' ||
+    v === 'admin-login' ||
+    v === 'owner-login'
+  );
 }
 
 const VIEW_BREADCRUMBS: Record<AppView, string> = {
@@ -125,11 +135,14 @@ const VIEW_BREADCRUMBS: Record<AppView, string> = {
   login: 'Account Access / Customer Login',
   register: 'Account Access / Create Account',
   'admin-login': 'Administration / Admin Login',
+  'owner-login': 'Hall Owner Portal / Sign In',
+  'owner-dashboard': 'Hall Owner Portal / Dashboard',
   'my-bookings': 'Community Portal / My Bookings',
   profile: 'Community Portal / My Profile',
   'admin-dashboard': 'Administration / Dashboard',
   'admin-bookings': 'Administration / Booking Requests',
   'admin-halls': 'Administration / Manage Halls',
+  'admin-owners': 'Administration / Hall Owners',
   'admin-maintenance': 'Administration / Maintenance Schedule',
   'admin-users': 'Administration / User Directory',
 };
@@ -324,6 +337,8 @@ function HallCard({
 export default function App() {
   const [view, setView] = useState<AppView>('auth-home');
   const [user, setUser] = useState<User | null>(null);
+  const [owner, setOwner] = useState<HallOwner | null>(null);
+  const [ownerTab, setOwnerTab] = useState<OwnerPortalTab>('overview');
   const [authChecked, setAuthChecked] = useState(false);
   const [adminExists, setAdminExists] = useState(true);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -406,10 +421,12 @@ export default function App() {
   const clearClientSession = useCallback(
     (
       toastMsg?: string,
-      targetAuthView: 'auth-home' | 'login' | 'register' | 'admin-login' = 'auth-home'
+      targetAuthView: 'auth-home' | 'login' | 'register' | 'admin-login' | 'owner-login' = 'auth-home'
     ) => {
       setAuthToken(null);
       setUser(null);
+      setOwner(null);
+      setOwnerTab('overview');
       setHalls([]);
       setAdminHalls([]);
       setTotalHalls(0);
@@ -604,18 +621,41 @@ export default function App() {
 
     (async () => {
       let authedUser: User | null = null;
+      let authedOwner: HallOwner | null = null;
       try {
         const status = await HallEaseAPI.authStatus();
         setAdminExists(Boolean(status.admin_exists));
         authedUser = status.user || null;
+        authedOwner = status.owner || null;
         setUser(authedUser);
+        setOwner(authedOwner);
       } catch {
         setUser(null);
+        setOwner(null);
+      }
+
+      if (authedOwner) {
+        const resolvedTab: OwnerPortalTab = initial.ownerTab || 'overview';
+        setOwnerTab(resolvedTab);
+        setView('owner-dashboard');
+        if (initial.tamperedOwnerHallCode && initial.tamperedOwnerHallCode !== authedOwner.hall_code) {
+          pushToast('Access denied: you can only view your assigned hall.', 'error');
+        } else if (initial.view.startsWith('admin-') && initial.view !== 'admin-login') {
+          pushToast('Administrator permissions are required for that route.', 'error');
+        }
+        const canonicalOwnerUrl = buildUrlForView('owner-dashboard', { ownerTab: resolvedTab });
+        if (window.location.pathname + window.location.search !== canonicalOwnerUrl) {
+          window.history.replaceState(null, '', canonicalOwnerUrl);
+        }
+        setAuthChecked(true);
+        return;
       }
 
       if (!authedUser) {
-        let authView: 'auth-home' | 'login' | 'register' | 'admin-login' = 'auth-home';
-        if (initial.view === 'admin-login' || initial.view.startsWith('admin-')) {
+        let authView: 'auth-home' | 'login' | 'register' | 'admin-login' | 'owner-login' = 'auth-home';
+        if (initial.view === 'owner-login' || initial.view === 'owner-dashboard') {
+          authView = 'owner-login';
+        } else if (initial.view === 'admin-login' || initial.view.startsWith('admin-')) {
           authView = 'admin-login';
         } else if (initial.view === 'login') {
           authView = 'login';
@@ -634,6 +674,9 @@ export default function App() {
       let targetView: AppView = initial.view;
       if (initial.isRoot || isUnauthView(initial.view) || initial.canonicalPath) {
         targetView = authedUser.role === 'admin' ? 'admin-dashboard' : 'halls';
+      } else if (initial.view === 'owner-dashboard') {
+        targetView = authedUser.role === 'admin' ? 'admin-dashboard' : 'halls';
+        pushToast('Please sign in through the Hall Owner Portal to access owner tools.', 'error');
       } else if (initial.view.startsWith('admin-') && authedUser.role !== 'admin') {
         targetView = 'halls';
         pushToast('Administrator permissions are required for that route.', 'error');
@@ -708,6 +751,8 @@ export default function App() {
       opts?: {
         hallId?: number;
         userOverride?: User | null;
+        ownerTab?: OwnerPortalTab;
+        tamperedOwnerHallCode?: string;
         focusBooking?: boolean;
         presetDate?: string;
         skipPushState?: boolean;
@@ -715,10 +760,35 @@ export default function App() {
       }
     ) => {
       const activeUser = opts?.userOverride !== undefined ? opts.userOverride : user;
+      const activeOwner = opts?.userOverride ? null : owner;
       let resolvedView = nextView;
 
+      if (activeOwner) {
+        if (opts?.tamperedOwnerHallCode && opts.tamperedOwnerHallCode !== activeOwner.hall_code) {
+          pushToast('Access denied: you can only view your assigned hall.', 'error');
+        } else if (resolvedView.startsWith('admin-') && resolvedView !== 'admin-login') {
+          pushToast('Administrator permissions are required for that route.', 'error');
+        }
+        const nextTab: OwnerPortalTab = opts?.ownerTab || 'overview';
+        setOwnerTab(nextTab);
+        setView('owner-dashboard');
+        const ownerUrl = buildUrlForView('owner-dashboard', { ownerTab: nextTab });
+        if (!opts?.skipPushState && window.location.pathname + window.location.search !== ownerUrl) {
+          window.history.pushState(null, '', ownerUrl);
+        } else if (
+          opts?.skipPushState &&
+          window.location.pathname + window.location.search !== ownerUrl
+        ) {
+          window.history.replaceState(null, '', ownerUrl);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
       if (!activeUser) {
-        if (resolvedView.startsWith('admin-')) {
+        if (resolvedView === 'owner-dashboard') {
+          resolvedView = 'owner-login';
+        } else if (resolvedView.startsWith('admin-')) {
           resolvedView = 'admin-login';
         } else if (!isUnauthView(resolvedView)) {
           resolvedView = 'auth-home';
@@ -741,6 +811,11 @@ export default function App() {
         resolvedView = activeUser.role === 'admin' ? 'admin-dashboard' : 'halls';
       }
 
+      if (resolvedView === 'owner-dashboard') {
+        pushToast('Please sign in through the Hall Owner Portal to access owner tools.', 'error');
+        resolvedView = activeUser.role === 'admin' ? 'admin-dashboard' : 'halls';
+      }
+
       if (resolvedView.startsWith('admin-') && activeUser.role !== 'admin') {
         pushToast('Administrator permissions are required for that route.', 'error');
         resolvedView = 'halls';
@@ -751,6 +826,7 @@ export default function App() {
       if (!opts?.skipPushState) {
         const nextUrl = buildUrlForView(resolvedView, {
           hallId: opts?.hallId || selectedHallId || undefined,
+          ownerTab: opts?.ownerTab,
           presetDate: opts?.presetDate,
           focusBooking: opts?.focusBooking,
           preservePath: opts?.preservePath,
@@ -815,6 +891,7 @@ export default function App() {
     },
     [
       user,
+      owner,
       selectedHallId,
       calendarDate,
       calendarMonth,
@@ -839,6 +916,8 @@ export default function App() {
       const parsed = parseLocationToRoute(window.location.pathname, window.location.search);
       navigate(parsed.view, {
         hallId: parsed.hallId,
+        ownerTab: parsed.ownerTab,
+        tamperedOwnerHallCode: parsed.tamperedOwnerHallCode,
         presetDate: parsed.presetDate,
         focusBooking: parsed.focusBooking,
         skipPushState: true,
@@ -899,6 +978,7 @@ export default function App() {
   };
 
   const handleAuthSuccess = async (authedUser: User, isSetupAdmin?: boolean) => {
+    setOwner(null);
     setUser(authedUser);
     if (isSetupAdmin) setAdminExists(true);
     setAuthModalTab(null);
@@ -914,6 +994,17 @@ export default function App() {
     } else {
       await navigate('halls', { userOverride: authedUser, preservePath: '/halls' });
     }
+  };
+
+  const handleOwnerSuccess = (authedOwner: HallOwner) => {
+    setUser(null);
+    setOwner(authedOwner);
+    setOwnerTab('overview');
+    setAuthModalTab(null);
+    setView('owner-dashboard');
+    window.history.pushState(null, '', '/owner');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    pushToast(`Signed in to ${authedOwner.hall_name} (${authedOwner.hall_code})`, 'success');
   };
 
   const redirectToBookingLogin = useCallback(
@@ -2858,12 +2949,28 @@ export default function App() {
           <Loader2 className="w-7 h-7 animate-spin text-teal-700" aria-hidden="true" />
           <p className="text-sm font-medium text-slate-600">Verifying HallEase session...</p>
         </div>
+      ) : owner && view === 'owner-dashboard' ? (
+        <OwnerPortalView
+          owner={owner}
+          initialTab={ownerTab}
+          onTabChange={(nextTab) => {
+            setOwnerTab(nextTab);
+            const ownerUrl = buildUrlForView('owner-dashboard', { ownerTab: nextTab });
+            if (window.location.pathname + window.location.search !== ownerUrl) {
+              window.history.pushState(null, '', ownerUrl);
+            }
+          }}
+          onLogout={handleLogout}
+          onOwnerUpdated={(updated) => setOwner(updated)}
+          pushToast={pushToast}
+        />
       ) : !user ? (
         <AuthPageView
           mode={isUnauthView(view) ? view : 'auth-home'}
           adminExists={adminExists}
           onSwitchMode={(nextMode) => navigate(nextMode)}
           onSuccess={handleAuthSuccess}
+          onOwnerSuccess={handleOwnerSuccess}
         />
       ) : (
         <AppShell
@@ -2897,6 +3004,7 @@ export default function App() {
           {view === 'admin-dashboard' && renderAdminDashboardView()}
           {view === 'admin-bookings' && renderAdminBookingsView()}
           {view === 'admin-halls' && renderAdminHallsView()}
+          {view === 'admin-owners' && <AdminOwnersView pushToast={pushToast} />}
           {view === 'admin-maintenance' && renderAdminMaintenanceView()}
           {view === 'admin-users' && renderAdminUsersView()}
         </AppShell>

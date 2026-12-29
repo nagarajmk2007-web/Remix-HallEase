@@ -164,6 +164,12 @@ static void populate_booking_from_stmt(sqlite3_stmt *stmt, HeBooking *b) {
     he_strlcpy(b->confirmation_code, (const char *)sqlite3_column_text(stmt, 22), sizeof(b->confirmation_code));
     he_strlcpy(b->created_at, (const char *)sqlite3_column_text(stmt, 23), sizeof(b->created_at));
     he_strlcpy(b->updated_at, (const char *)sqlite3_column_text(stmt, 24), sizeof(b->updated_at));
+    he_strlcpy(b->hall_code, (const char *)sqlite3_column_text(stmt, 25), sizeof(b->hall_code));
+    if (b->hall_code[0] == '\0' && b->hall_id > 0) {
+        snprintf(b->hall_code, sizeof(b->hall_code), "HALL%03d", b->hall_id);
+    }
+    const char *ps = (const char *)sqlite3_column_text(stmt, 26);
+    he_strlcpy(b->payment_status, (ps && ps[0]) ? ps : "Pending", sizeof(b->payment_status));
 }
 
 void he_booking_to_json(const HeBooking *b, HeStrBuf *sb) {
@@ -171,7 +177,8 @@ void he_booking_to_json(const HeBooking *b, HeStrBuf *sb) {
     he_strbuf_appendf(sb, "\"id\":%d,", b->id);
     he_strbuf_append(sb, "\"booking_code\":"); he_strbuf_append_json_str(sb, b->booking_code);
     he_strbuf_appendf(sb, ",\"hall_id\":%d,", b->hall_id);
-    he_strbuf_append(sb, "\"hall_name\":"); he_strbuf_append_json_str(sb, b->hall_name);
+    he_strbuf_append(sb, "\"hall_code\":"); he_strbuf_append_json_str(sb, b->hall_code);
+    he_strbuf_append(sb, ",\"hall_name\":"); he_strbuf_append_json_str(sb, b->hall_name);
     he_strbuf_append(sb, ",\"hall_location\":"); he_strbuf_append_json_str(sb, b->hall_location);
     he_strbuf_appendf(sb, ",\"user_id\":%d,", b->user_id);
     he_strbuf_append(sb, "\"user_name\":"); he_strbuf_append_json_str(sb, b->user_name);
@@ -189,6 +196,7 @@ void he_booking_to_json(const HeBooking *b, HeStrBuf *sb) {
     he_strbuf_appendf(sb, "\"emergency_charge\":%.2f,", b->emergency_charge);
     he_strbuf_append(sb, "\"notes\":"); he_strbuf_append_json_str(sb, b->notes);
     he_strbuf_append(sb, ",\"status\":"); he_strbuf_append_json_str(sb, b->status);
+    he_strbuf_append(sb, ",\"payment_status\":"); he_strbuf_append_json_str(sb, b->payment_status[0] ? b->payment_status : "Pending");
     he_strbuf_append(sb, ",\"admin_remarks\":"); he_strbuf_append_json_str(sb, b->admin_remarks);
     he_strbuf_append(sb, ",\"confirmation_code\":"); he_strbuf_append_json_str(sb, b->confirmation_code);
     he_strbuf_append(sb, ",\"created_at\":"); he_strbuf_append_json_str(sb, b->created_at);
@@ -491,7 +499,8 @@ static const char *BOOKING_SELECT_PREFIX =
     "       b.event_title, b.event_type, b.attendees, b.booking_date, "
     "       b.start_time, b.end_time, b.total_price, b.is_emergency, "
     "       b.base_price, b.emergency_charge, b.notes, b.status, "
-    "       b.admin_remarks, b.confirmation_code, b.created_at, b.updated_at "
+    "       b.admin_remarks, b.confirmation_code, b.created_at, b.updated_at, "
+    "       h.hall_code, b.payment_status "
     "FROM Bookings b "
     "JOIN Halls h ON h.id = b.hall_id "
     "JOIN Users u ON u.id = b.user_id ";

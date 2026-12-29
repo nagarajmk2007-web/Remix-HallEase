@@ -16,6 +16,7 @@ interface QueuedPhoto {
 
 interface HallPhotoManagerModalProps {
   hall: Hall;
+  mode?: 'admin' | 'owner';
   onClose: () => void;
   onUpdated: (hall: Hall) => void;
 }
@@ -29,6 +30,7 @@ function formatFileSize(bytes: number): string {
 
 export function HallPhotoManagerModal({
   hall,
+  mode = 'admin',
   onClose,
   onUpdated,
 }: HallPhotoManagerModalProps) {
@@ -50,7 +52,10 @@ export function HallPhotoManagerModal({
   const loadPhotos = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await HallEaseAPI.getHallPhotos(hall.id);
+      const res =
+        mode === 'owner'
+          ? await HallEaseAPI.ownerGetPhotos()
+          : await HallEaseAPI.getHallPhotos(hall.id);
       setPhotos(res.photos || []);
       setCurrentHall(res.hall);
     } catch (err) {
@@ -58,7 +63,7 @@ export function HallPhotoManagerModal({
     } finally {
       setLoading(false);
     }
-  }, [hall.id]);
+  }, [hall.id, mode]);
 
   useEffect(() => {
     loadPhotos();
@@ -138,7 +143,10 @@ export function HallPhotoManagerModal({
         fd.append('photos', item.file, item.file.name);
       }
 
-      const res = await HallEaseAPI.uploadHallPhotos(currentHall.id, fd);
+      const res =
+        mode === 'owner'
+          ? await HallEaseAPI.ownerUploadPhotos(fd)
+          : await HallEaseAPI.uploadHallPhotos(currentHall.id, fd);
       queue.forEach((q) => URL.revokeObjectURL(q.previewUrl));
       setQueue([]);
       setCaption('');
@@ -159,7 +167,10 @@ export function HallPhotoManagerModal({
     setStatusMsg('');
     setBusy(true);
     try {
-      const res = await HallEaseAPI.setCoverPhoto(currentHall.id, photoId);
+      const res =
+        mode === 'owner'
+          ? await HallEaseAPI.ownerSetCoverPhoto(photoId)
+          : await HallEaseAPI.setCoverPhoto(currentHall.id, photoId);
       setPhotos(res.photos || []);
       setCurrentHall(res.hall);
       onUpdated(res.hall);
@@ -176,7 +187,10 @@ export function HallPhotoManagerModal({
     setStatusMsg('');
     setBusy(true);
     try {
-      const res = await HallEaseAPI.deleteHallPhoto(currentHall.id, photoId);
+      const res =
+        mode === 'owner'
+          ? await HallEaseAPI.ownerDeletePhoto(photoId)
+          : await HallEaseAPI.deleteHallPhoto(currentHall.id, photoId);
       setPhotos(res.photos || []);
       setCurrentHall(res.hall);
       onUpdated(res.hall);
@@ -216,7 +230,10 @@ export function HallPhotoManagerModal({
     try {
       const fd = new FormData();
       fd.append('photo', file, file.name);
-      const res = await HallEaseAPI.replaceHallPhoto(currentHall.id, targetId, fd);
+      const res =
+        mode === 'owner'
+          ? await HallEaseAPI.ownerReplacePhoto(targetId, fd)
+          : await HallEaseAPI.replaceHallPhoto(currentHall.id, targetId, fd);
       setPhotos(res.photos || []);
       setCurrentHall(res.hall);
       onUpdated(res.hall);

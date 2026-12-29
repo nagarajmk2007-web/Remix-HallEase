@@ -11,7 +11,7 @@
 #include <unistd.h>
 
 #define HALL_SELECT_COLS \
-    "h.id, h.name, h.location, h.full_address, h.village_or_town, h.city, h.district, h.state, h.pin_code, " \
+    "h.id, h.hall_code, h.name, h.location, h.full_address, h.village_or_town, h.city, h.district, h.state, h.pin_code, " \
     "h.capacity, h.price_per_hour, h.price_per_day, h.latitude, h.longitude, " \
     "h.description, h.facilities, " \
     "COALESCE(NULLIF((SELECT p.file_path FROM HallPhotos p WHERE p.hall_id = h.id ORDER BY p.is_cover DESC, p.sort_order ASC, p.id ASC LIMIT 1), ''), h.image_url) AS image_url, " \
@@ -22,28 +22,32 @@
 static void populate_hall_from_stmt(sqlite3_stmt *stmt, HeHall *h) {
     memset(h, 0, sizeof(*h));
     h->id = sqlite3_column_int(stmt, 0);
-    he_strlcpy(h->name, (const char *)sqlite3_column_text(stmt, 1), sizeof(h->name));
-    he_strlcpy(h->location, (const char *)sqlite3_column_text(stmt, 2), sizeof(h->location));
-    he_strlcpy(h->full_address, (const char *)sqlite3_column_text(stmt, 3), sizeof(h->full_address));
-    he_strlcpy(h->village_or_town, (const char *)sqlite3_column_text(stmt, 4), sizeof(h->village_or_town));
-    he_strlcpy(h->city, (const char *)sqlite3_column_text(stmt, 5), sizeof(h->city));
-    he_strlcpy(h->district, (const char *)sqlite3_column_text(stmt, 6), sizeof(h->district));
-    he_strlcpy(h->state, (const char *)sqlite3_column_text(stmt, 7), sizeof(h->state));
-    he_strlcpy(h->pin_code, (const char *)sqlite3_column_text(stmt, 8), sizeof(h->pin_code));
-    h->capacity = sqlite3_column_int(stmt, 9);
-    h->price_per_hour = sqlite3_column_double(stmt, 10);
-    h->price_per_day = sqlite3_column_double(stmt, 11);
-    h->latitude = sqlite3_column_double(stmt, 12);
-    h->longitude = sqlite3_column_double(stmt, 13);
-    he_strlcpy(h->description, (const char *)sqlite3_column_text(stmt, 14), sizeof(h->description));
-    he_strlcpy(h->facilities, (const char *)sqlite3_column_text(stmt, 15), sizeof(h->facilities));
-    he_strlcpy(h->image_url, (const char *)sqlite3_column_text(stmt, 16), sizeof(h->image_url));
-    he_strlcpy(h->contact_name, (const char *)sqlite3_column_text(stmt, 17), sizeof(h->contact_name));
-    he_strlcpy(h->contact_phone, (const char *)sqlite3_column_text(stmt, 18), sizeof(h->contact_phone));
-    he_strlcpy(h->contact_email, (const char *)sqlite3_column_text(stmt, 19), sizeof(h->contact_email));
-    he_strlcpy(h->status, (const char *)sqlite3_column_text(stmt, 20), sizeof(h->status));
-    he_strlcpy(h->created_at, (const char *)sqlite3_column_text(stmt, 21), sizeof(h->created_at));
-    h->photo_count = sqlite3_column_int(stmt, 22);
+    he_strlcpy(h->hall_code, (const char *)sqlite3_column_text(stmt, 1), sizeof(h->hall_code));
+    if (h->hall_code[0] == '\0' && h->id > 0) {
+        snprintf(h->hall_code, sizeof(h->hall_code), "HALL%03d", h->id);
+    }
+    he_strlcpy(h->name, (const char *)sqlite3_column_text(stmt, 2), sizeof(h->name));
+    he_strlcpy(h->location, (const char *)sqlite3_column_text(stmt, 3), sizeof(h->location));
+    he_strlcpy(h->full_address, (const char *)sqlite3_column_text(stmt, 4), sizeof(h->full_address));
+    he_strlcpy(h->village_or_town, (const char *)sqlite3_column_text(stmt, 5), sizeof(h->village_or_town));
+    he_strlcpy(h->city, (const char *)sqlite3_column_text(stmt, 6), sizeof(h->city));
+    he_strlcpy(h->district, (const char *)sqlite3_column_text(stmt, 7), sizeof(h->district));
+    he_strlcpy(h->state, (const char *)sqlite3_column_text(stmt, 8), sizeof(h->state));
+    he_strlcpy(h->pin_code, (const char *)sqlite3_column_text(stmt, 9), sizeof(h->pin_code));
+    h->capacity = sqlite3_column_int(stmt, 10);
+    h->price_per_hour = sqlite3_column_double(stmt, 11);
+    h->price_per_day = sqlite3_column_double(stmt, 12);
+    h->latitude = sqlite3_column_double(stmt, 13);
+    h->longitude = sqlite3_column_double(stmt, 14);
+    he_strlcpy(h->description, (const char *)sqlite3_column_text(stmt, 15), sizeof(h->description));
+    he_strlcpy(h->facilities, (const char *)sqlite3_column_text(stmt, 16), sizeof(h->facilities));
+    he_strlcpy(h->image_url, (const char *)sqlite3_column_text(stmt, 17), sizeof(h->image_url));
+    he_strlcpy(h->contact_name, (const char *)sqlite3_column_text(stmt, 18), sizeof(h->contact_name));
+    he_strlcpy(h->contact_phone, (const char *)sqlite3_column_text(stmt, 19), sizeof(h->contact_phone));
+    he_strlcpy(h->contact_email, (const char *)sqlite3_column_text(stmt, 20), sizeof(h->contact_email));
+    he_strlcpy(h->status, (const char *)sqlite3_column_text(stmt, 21), sizeof(h->status));
+    he_strlcpy(h->created_at, (const char *)sqlite3_column_text(stmt, 22), sizeof(h->created_at));
+    h->photo_count = sqlite3_column_int(stmt, 23);
 
     if (h->price_per_day <= 0 && h->price_per_hour > 0) {
         h->price_per_day = h->price_per_hour * 8.0;
@@ -67,7 +71,8 @@ void he_hall_to_json(const HeHall *h, HeStrBuf *sb) {
     double day_price = h->price_per_day > 0 ? h->price_per_day : h->price_per_hour * 8.0;
     he_strbuf_append(sb, "{");
     he_strbuf_appendf(sb, "\"id\":%d,", h->id);
-    he_strbuf_append(sb, "\"name\":"); he_strbuf_append_json_str(sb, h->name);
+    he_strbuf_append(sb, "\"hall_code\":"); he_strbuf_append_json_str(sb, h->hall_code);
+    he_strbuf_append(sb, ",\"name\":"); he_strbuf_append_json_str(sb, h->name);
     he_strbuf_append(sb, ",\"location\":"); he_strbuf_append_json_str(sb, h->location);
     he_strbuf_append(sb, ",\"full_address\":"); he_strbuf_append_json_str(sb, h->full_address);
     he_strbuf_append(sb, ",\"village_or_town\":"); he_strbuf_append_json_str(sb, h->village_or_town);
@@ -189,6 +194,7 @@ bool he_halls_list_json(sqlite3 *db, const char *search, const char *location,
         "SELECT " HALL_SELECT_COLS " "
         "FROM Halls h "
         "WHERE (?1 = '' OR LOWER(h.name) LIKE '%' || LOWER(?1) || '%' "
+        "   OR LOWER(h.hall_code) LIKE '%' || LOWER(?1) || '%' "
         "   OR LOWER(h.location) LIKE '%' || LOWER(?1) || '%' "
         "   OR LOWER(h.full_address) LIKE '%' || LOWER(?1) || '%' "
         "   OR LOWER(h.village_or_town) LIKE '%' || LOWER(?1) || '%' "
@@ -497,6 +503,7 @@ int he_halls_search_json(sqlite3 *db, const HeHallSearchParams *params,
             if (p < 0) break;
             he_strbuf_appendf(&where,
                 " AND (LOWER(h.name) LIKE '%%' || LOWER(?%d) || '%%' ESCAPE '\\'"
+                "   OR LOWER(h.hall_code) LIKE '%%' || LOWER(?%d) || '%%' ESCAPE '\\'"
                 "   OR LOWER(h.location) LIKE '%%' || LOWER(?%d) || '%%' ESCAPE '\\'"
                 "   OR LOWER(h.full_address) LIKE '%%' || LOWER(?%d) || '%%' ESCAPE '\\'"
                 "   OR LOWER(h.village_or_town) LIKE '%%' || LOWER(?%d) || '%%' ESCAPE '\\'"
@@ -505,7 +512,7 @@ int he_halls_search_json(sqlite3 *db, const HeHallSearchParams *params,
                 "   OR LOWER(h.state) LIKE '%%' || LOWER(?%d) || '%%' ESCAPE '\\'"
                 "   OR LOWER(h.pin_code) LIKE '%%' || LOWER(?%d) || '%%' ESCAPE '\\'"
                 "   OR LOWER(h.facilities) LIKE '%%' || LOWER(?%d) || '%%' ESCAPE '\\')",
-                p, p, p, p, p, p, p, p, p);
+                p, p, p, p, p, p, p, p, p, p);
             tok_count++;
             tok = strtok_r(NULL, " ", &saveptr);
         }
@@ -698,7 +705,7 @@ int he_halls_search_json(sqlite3 *db, const HeHallSearchParams *params,
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         HeHall h;
         populate_hall_from_stmt(stmt, &h);
-        int in_maint = sqlite3_column_int(stmt, 23);
+        int in_maint = sqlite3_column_int(stmt, 24);
 
         bool is_avail = (strcmp(h.status, "Available") == 0) && (in_maint == 0);
         const char *avail_label = is_avail ? "Available" : (in_maint ? "Maintenance" : h.status);
@@ -710,7 +717,8 @@ int he_halls_search_json(sqlite3 *db, const HeHallSearchParams *params,
         double day_price = h.price_per_day > 0 ? h.price_per_day : h.price_per_hour * 8.0;
         he_strbuf_append(json_out, "{");
         he_strbuf_appendf(json_out, "\"id\":%d,", h.id);
-        he_strbuf_append(json_out, "\"name\":"); he_strbuf_append_json_str(json_out, h.name);
+        he_strbuf_append(json_out, "\"hall_code\":"); he_strbuf_append_json_str(json_out, h.hall_code);
+        he_strbuf_append(json_out, ",\"name\":"); he_strbuf_append_json_str(json_out, h.name);
         he_strbuf_append(json_out, ",\"location\":"); he_strbuf_append_json_str(json_out, h.location);
         he_strbuf_append(json_out, ",\"full_address\":"); he_strbuf_append_json_str(json_out, h.full_address);
         he_strbuf_append(json_out, ",\"village_or_town\":"); he_strbuf_append_json_str(json_out, h.village_or_town);
@@ -771,6 +779,7 @@ bool he_halls_suggestions_json(sqlite3 *db, const char *query, int limit, HeStrB
         "  district, state, pin_code "
         "FROM Halls "
         "WHERE LOWER(name) LIKE '%' || LOWER(?1) || '%' ESCAPE '\\' "
+        "   OR LOWER(hall_code) LIKE '%' || LOWER(?1) || '%' ESCAPE '\\' "
         "   OR LOWER(location) LIKE '%' || LOWER(?1) || '%' ESCAPE '\\' "
         "   OR LOWER(full_address) LIKE '%' || LOWER(?1) || '%' ESCAPE '\\' "
         "   OR LOWER(village_or_town) LIKE '%' || LOWER(?1) || '%' ESCAPE '\\' "
@@ -928,36 +937,40 @@ int he_halls_create(sqlite3 *db, const HeHall *hall_in, HeHall *hall_out,
         ? clean.image_url
         : "/src/assets/images/hall_grand_civic_1795424377085.jpg";
 
+    char tmp_code[32];
+    he_generate_code("TMP", tmp_code, sizeof(tmp_code));
+
     const char *sql =
-        "INSERT INTO Halls (name, location, full_address, village_or_town, city, district, state, pin_code, "
+        "INSERT INTO Halls (hall_code, name, location, full_address, village_or_town, city, district, state, pin_code, "
         "capacity, price_per_hour, price_per_day, latitude, longitude, description, facilities, image_url, "
         "contact_name, contact_phone, contact_email, status) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
         he_strlcpy(err_msg, "Database error creating hall.", err_size);
         return 500;
     }
-    sqlite3_bind_text(stmt, 1, clean.name, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, clean.location, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 3, clean.full_address, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 4, clean.village_or_town, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 5, clean.city, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 6, clean.district, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 7, clean.state, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 8, clean.pin_code, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 9, clean.capacity);
-    sqlite3_bind_double(stmt, 10, clean.price_per_hour);
-    sqlite3_bind_double(stmt, 11, clean.price_per_day);
-    sqlite3_bind_double(stmt, 12, clean.latitude);
-    sqlite3_bind_double(stmt, 13, clean.longitude);
-    sqlite3_bind_text(stmt, 14, clean.description, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 15, clean.facilities, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 16, img, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 17, clean.contact_name, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 18, clean.contact_phone, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 19, clean.contact_email, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 20, clean.status, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 1, tmp_code, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, clean.name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, clean.location, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, clean.full_address, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 5, clean.village_or_town, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 6, clean.city, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 7, clean.district, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 8, clean.state, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 9, clean.pin_code, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 10, clean.capacity);
+    sqlite3_bind_double(stmt, 11, clean.price_per_hour);
+    sqlite3_bind_double(stmt, 12, clean.price_per_day);
+    sqlite3_bind_double(stmt, 13, clean.latitude);
+    sqlite3_bind_double(stmt, 14, clean.longitude);
+    sqlite3_bind_text(stmt, 15, clean.description, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 16, clean.facilities, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 17, img, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 18, clean.contact_name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 19, clean.contact_phone, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 20, clean.contact_email, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 21, clean.status, -1, SQLITE_TRANSIENT);
 
     int rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
@@ -967,6 +980,16 @@ int he_halls_create(sqlite3 *db, const HeHall *hall_in, HeHall *hall_out,
     }
 
     int new_id = (int)sqlite3_last_insert_rowid(db);
+
+    char final_code[24];
+    snprintf(final_code, sizeof(final_code), "HALL%03d", new_id);
+    sqlite3_stmt *st_code = NULL;
+    if (sqlite3_prepare_v2(db, "UPDATE Halls SET hall_code = ? WHERE id = ?;", -1, &st_code, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st_code, 1, final_code, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(st_code, 2, new_id);
+        sqlite3_step(st_code);
+        sqlite3_finalize(st_code);
+    }
 
     /* Ensure initial cover entry in HallPhotos */
     sqlite3_stmt *stp = NULL;

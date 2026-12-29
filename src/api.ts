@@ -1,4 +1,5 @@
 import type {
+  AdminHallOwnerRow,
   AdminProfile,
   AvailabilityQuote,
   Booking,
@@ -7,12 +8,15 @@ import type {
   EmergencySettings,
   Hall,
   HallFilterOptions,
+  HallOwner,
   HallPhoto,
   HallSearchParams,
   HallSearchResponse,
   HallSuggestion,
   Maintenance,
   MaintenanceStatus,
+  OwnerDashboardStats,
+  PaymentStatus,
   User,
 } from './types';
 
@@ -81,7 +85,11 @@ function buildQuery(params?: Record<string, string | number | undefined>): strin
 }
 
 export const HallEaseAPI = {
-  authStatus: () => request<{ admin_exists: boolean; user: User | null }>('GET', '/api/auth/status'),
+  authStatus: () =>
+    request<{ admin_exists: boolean; user: User | null; owner: HallOwner | null }>(
+      'GET',
+      '/api/auth/status'
+    ),
   setupAdmin: (payload: { full_name: string; email: string; phone: string; password: string }) =>
     request<{ token: string; user: User }>('POST', '/api/auth/setup-admin', payload),
   register: (payload: {
@@ -95,6 +103,8 @@ export const HallEaseAPI = {
     request<{ token: string; user: User }>('POST', '/api/auth/login', payload),
   adminLogin: (payload: { email: string; password: string }) =>
     request<{ token: string; user: User }>('POST', '/api/auth/admin/login', payload),
+  ownerLogin: (payload: { hall_id: string; password: string }) =>
+    request<{ token: string; owner: HallOwner; hall: Hall }>('POST', '/api/auth/owner/login', payload),
   adminForgotPassword: (payload: { email: string }) =>
     request<{ ok: boolean; email_delivery_configured: boolean; message: string }>(
       'POST',
@@ -233,4 +243,101 @@ export const HallEaseAPI = {
     request<{ maintenance: Maintenance }>('POST', `/api/maintenance/${encodeURIComponent(id)}/status`, {
       status,
     }),
+
+  /* Admin: Hall Owner Accounts */
+  adminListOwners: () => request<{ halls: AdminHallOwnerRow[] }>('GET', '/api/admin/owners'),
+  adminAssignOwner: (payload: {
+    hall_id: number;
+    hall_code?: string;
+    owner_name: string;
+    email: string;
+    phone: string;
+    password: string;
+  }) => request<{ owner: HallOwner }>('POST', '/api/admin/owners', payload),
+  adminResetOwnerPassword: (ownerId: number, password: string) =>
+    request<{ ok: boolean }>('PUT', `/api/admin/owners/${encodeURIComponent(ownerId)}/password`, {
+      password,
+    }),
+  adminSetOwnerActive: (ownerId: number, isActive: boolean) =>
+    request<{ ok: boolean }>('POST', `/api/admin/owners/${encodeURIComponent(ownerId)}/active`, {
+      is_active: isActive,
+    }),
+
+  /* Hall Owner Portal (Strictly scoped server-side to authenticated owner's assigned hall) */
+  ownerDashboard: () =>
+    request<{
+      owner: HallOwner;
+      hall: Hall;
+      photos: HallPhoto[];
+      stats: OwnerDashboardStats;
+    }>('GET', '/api/owner/dashboard'),
+  ownerBookings: (filters?: {
+    period?: 'all' | 'daily' | 'weekly' | 'monthly';
+    ref_date?: string;
+    date?: string;
+    status?: string;
+    q?: string;
+  }) =>
+    request<{ hall_code: string; bookings: Booking[] }>(
+      'GET',
+      `/api/owner/bookings${buildQuery(filters)}`
+    ),
+  ownerDecideBooking: (
+    id: number,
+    payload: { status: 'Approved' | 'Rejected'; admin_remarks: string }
+  ) =>
+    request<{ booking: Booking }>(
+      'POST',
+      `/api/owner/bookings/${encodeURIComponent(id)}/decide`,
+      payload
+    ),
+  ownerUpdatePaymentStatus: (id: number, paymentStatus: PaymentStatus) =>
+    request<{ booking: Booking }>(
+      'POST',
+      `/api/owner/bookings/${encodeURIComponent(id)}/payment-status`,
+      { payment_status: paymentStatus }
+    ),
+  ownerGetHall: () => request<{ hall: Hall; photos: HallPhoto[] }>('GET', '/api/owner/hall'),
+  ownerUpdateHall: (payload: Partial<Hall>) =>
+    request<{ hall: Hall }>('PUT', '/api/owner/hall', payload),
+  ownerUpdateHallLocation: (payload: Partial<Hall>) =>
+    request<{ hall: Hall }>('PUT', '/api/owner/hall/location', payload),
+  ownerGetPhotos: () =>
+    request<{ hall: Hall; photos: HallPhoto[] }>('GET', '/api/owner/hall/photos'),
+  ownerUploadPhotos: (formData: FormData) =>
+    request<{ uploaded: HallPhoto[]; hall: Hall; photos: HallPhoto[] }>(
+      'POST',
+      '/api/owner/hall/photos',
+      formData
+    ),
+  ownerReplacePhoto: (photoId: number, formData: FormData) =>
+    request<{ photo: HallPhoto; hall: Hall; photos: HallPhoto[] }>(
+      'POST',
+      `/api/owner/hall/photos/${encodeURIComponent(photoId)}/replace`,
+      formData
+    ),
+  ownerSetCoverPhoto: (photoId: number) =>
+    request<{ photo: HallPhoto; hall: Hall; photos: HallPhoto[] }>(
+      'POST',
+      `/api/owner/hall/photos/${encodeURIComponent(photoId)}/cover`
+    ),
+  ownerDeletePhoto: (photoId: number) =>
+    request<{ ok: boolean; hall: Hall; photos: HallPhoto[] }>(
+      'DELETE',
+      `/api/owner/hall/photos/${encodeURIComponent(photoId)}`
+    ),
+  ownerListMaintenance: () =>
+    request<{ maintenance: Maintenance[] }>('GET', '/api/owner/maintenance'),
+  ownerCreateMaintenance: (payload: {
+    title: string;
+    start_date: string;
+    end_date: string;
+    description: string;
+  }) => request<{ maintenance: Maintenance }>('POST', '/api/owner/maintenance', payload),
+  ownerUpdateMaintenanceStatus: (id: number, status: MaintenanceStatus) =>
+    request<{ maintenance: Maintenance }>(
+      'POST',
+      `/api/owner/maintenance/${encodeURIComponent(id)}/status`,
+      { status }
+    ),
 };

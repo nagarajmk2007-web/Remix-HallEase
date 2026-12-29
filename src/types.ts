@@ -28,6 +28,7 @@ export interface HallPhoto {
 
 export interface Hall {
   id: number;
+  hall_code?: string;
   name: string;
   location: string;
   full_address: string;
@@ -109,11 +110,13 @@ export interface HallFilterOptions {
 }
 
 export type BookingStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+export type PaymentStatus = 'Pending' | 'Paid' | 'Unpaid' | 'Refunded';
 
 export interface Booking {
   id: number;
   booking_code: string;
   hall_id: number;
+  hall_code?: string;
   hall_name: string;
   hall_location: string;
   user_id: number;
@@ -132,6 +135,7 @@ export interface Booking {
   emergency_charge: number;
   notes: string;
   status: BookingStatus;
+  payment_status?: PaymentStatus;
   admin_remarks: string;
   confirmation_code: string;
   created_at: string;
@@ -224,6 +228,46 @@ export interface AdminProfile {
   last_login_at: string;
 }
 
+export interface HallOwner {
+  id: number;
+  hall_id: number;
+  hall_code: string;
+  hall_name: string;
+  hall_location: string;
+  owner_name: string;
+  email: string;
+  phone: string;
+  is_active: boolean;
+  last_login_at: string;
+  created_at: string;
+}
+
+export interface AdminHallOwnerRow {
+  hall_id: number;
+  hall_code: string;
+  hall_name: string;
+  hall_location: string;
+  suggested_contact_name: string;
+  suggested_contact_phone: string;
+  suggested_contact_email: string;
+  booking_count: number;
+  owner: HallOwner | null;
+}
+
+export interface OwnerDashboardStats {
+  total_bookings: number;
+  pending_bookings: number;
+  approved_bookings: number;
+  rejected_bookings: number;
+  cancelled_bookings: number;
+  emergency_bookings: number;
+  upcoming_maintenance: number;
+  confirmed_revenue: number;
+  pending_revenue: number;
+}
+
+export type OwnerPortalTab = 'overview' | 'bookings' | 'hall' | 'availability';
+
 export type AppView =
   | 'auth-home'
   | 'halls'
@@ -231,11 +275,14 @@ export type AppView =
   | 'login'
   | 'register'
   | 'admin-login'
+  | 'owner-login'
+  | 'owner-dashboard'
   | 'my-bookings'
   | 'profile'
   | 'admin-dashboard'
   | 'admin-bookings'
   | 'admin-halls'
+  | 'admin-owners'
   | 'admin-maintenance'
   | 'admin-users';
 

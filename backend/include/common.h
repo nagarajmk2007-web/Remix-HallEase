@@ -26,6 +26,7 @@ typedef struct {
 
 typedef struct {
     int id;
+    char hall_code[24];
     char name[128];
     char location[128];
     char full_address[256];
@@ -66,6 +67,7 @@ typedef struct {
     int id;
     char booking_code[32];
     int hall_id;
+    char hall_code[24];
     char hall_name[128];
     char hall_location[128];
     int user_id;
@@ -84,6 +86,7 @@ typedef struct {
     double emergency_charge;
     char notes[HE_MAX_STR];
     char status[24];       /* Pending, Approved, Rejected, Cancelled */
+    char payment_status[24]; /* Pending, Paid, Unpaid, Refunded */
     char admin_remarks[HE_MAX_STR];
     char confirmation_code[32];
     char created_at[32];
@@ -135,6 +138,32 @@ typedef struct {
     char permissions_level[32];
     char last_login_at[32];
 } HeAdminProfile;
+
+typedef struct {
+    int id;
+    int hall_id;
+    char hall_code[24];
+    char hall_name[128];
+    char hall_location[128];
+    char owner_name[128];
+    char email[128];
+    char phone[32];
+    int is_active;
+    char last_login_at[32];
+    char created_at[32];
+} HeHallOwner;
+
+typedef struct {
+    int total_bookings;
+    int pending_bookings;
+    int approved_bookings;
+    int rejected_bookings;
+    int cancelled_bookings;
+    int emergency_bookings;
+    int upcoming_maintenance;
+    double confirmed_revenue;
+    double pending_revenue;
+} HeOwnerDashboardStats;
 
 /* Dynamic string buffer for safe JSON construction */
 typedef struct {

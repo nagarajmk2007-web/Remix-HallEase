@@ -6,6 +6,7 @@
 #include "bookings.h"
 #include "maintenance.h"
 #include "admin.h"
+#include "owners.h"
 #include "mongoose.h"
 
 #include <ctype.h>
@@ -218,6 +219,49 @@ static bool require_auth(struct mg_connection *c, struct mg_http_message *hm,
     return true;
 }
 
+static bool require_owner_auth(struct mg_connection *c, struct mg_http_message *hm,
+                               sqlite3 *db, HeHallOwner *owner_out) {
+    char token[HE_MAX_TOKEN];
+    bool from_cookie = false;
+    if (!extract_session_token(hm, token, sizeof(token), &from_cookie) ||
+        !he_owners_verify_token(db, token, owner_out)) {
+        send_error(c, 401, "Hall Owner authentication required. Please sign in with your Hall ID.");
+        return false;
+    }
+    if (from_cookie && !verify_cookie_csrf(hm)) {
+        send_error(c, 403, "CSRF verification failed.");
+        return false;
+    }
+    if (!he_owners_verify_hall_access(db, owner_out->id, owner_out->hall_id)) {
+        send_error(c, 403, "Assigned hall access revoked.");
+        return false;
+    }
+    return true;
+}
+
+static bool reject_mismatched_hall_query(struct mg_connection *c, struct mg_http_message *hm,
+                                         const HeHallOwner *owner) {
+    char hid_s[32] = {0}, hcode_s[32] = {0};
+    if (mg_http_get_var(&hm->query, "hall_id", hid_s, sizeof(hid_s)) > 0) {
+        he_trim(hid_s);
+        if (hid_s[0] != '\0') {
+            int req_id = atoi(hid_s);
+            if (req_id != owner->hall_id) {
+                send_error(c, 403, "Access denied: you may only access your assigned hall.");
+                return false;
+            }
+        }
+    }
+    if (mg_http_get_var(&hm->query, "hall_code", hcode_s, sizeof(hcode_s)) > 0) {
+        he_trim(hcode_s);
+        if (hcode_s[0] != '\0' && strcasecmp(hcode_s, owner->hall_code) != 0) {
+            send_error(c, 403, "Access denied: you may only access your assigned hall.");
+            return false;
+        }
+    }
+    return true;
+}
+
 static int parse_positive_int(struct mg_str s) {
     if (!s.buf || s.len == 0 || s.len > 10) return -1;
     char tmp[16];
@@ -298,19 +342,25 @@ static void handle_api(struct mg_connection *c, struct mg_http_message *hm, HeSe
         return;
     }
 
-    /* Auth status */
+    /* Auth status (supports Customer, Admin, and Hall Owner isolated sessions) */
     if (mg_match(hm->uri, mg_str("/api/auth/status"), NULL) && method_is(hm, "GET")) {
         bool has_admin = false;
         he_users_has_admin(db, &has_admin);
         char token[HE_MAX_TOKEN];
         bool from_cookie = false;
         HeUser u;
-        bool authed = extract_session_token(hm, token, sizeof(token), &from_cookie) &&
-                      he_users_verify_token(db, token, &u);
+        HeHallOwner ow;
+        bool has_token = extract_session_token(hm, token, sizeof(token), &from_cookie);
+        bool authed_user = has_token && he_users_verify_token(db, token, &u);
+        bool authed_owner = has_token && !authed_user && he_owners_verify_token(db, token, &ow);
+
         HeStrBuf sb;
-        he_strbuf_init(&sb, 512);
+        he_strbuf_init(&sb, 1024);
         he_strbuf_appendf(&sb, "{\"admin_exists\":%s,\"user\":", has_admin ? "true" : "false");
-        if (authed) he_user_to_json(&u, &sb);
+        if (authed_user) he_user_to_json(&u, &sb);
+        else he_strbuf_append(&sb, "null");
+        he_strbuf_append(&sb, ",\"owner\":");
+        if (authed_owner) he_owner_to_json(&ow, &sb);
         else he_strbuf_append(&sb, "null");
         he_strbuf_append(&sb, "}");
         send_json(c, 200, sb.data);
@@ -450,13 +500,48 @@ static void handle_api(struct mg_connection *c, struct mg_http_message *hm, HeSe
         return;
     }
 
-    /* Logout */
+    /* Hall Owner Login (Strictly Hall ID + Password verified against HallOwners + HallOwnerHalls) */
+    if (mg_match(hm->uri, mg_str("/api/auth/owner/login"), NULL) && method_is(hm, "POST")) {
+        char hall_code[64] = {0}, password[130] = {0};
+        json_copy_str(hm->body, "$.hall_id", hall_code, sizeof(hall_code));
+        if (hall_code[0] == '\0') {
+            json_copy_str(hm->body, "$.hall_code", hall_code, sizeof(hall_code));
+        }
+        json_copy_str(hm->body, "$.password", password, sizeof(password));
+
+        char token[HE_MAX_TOKEN] = {0}, err[256] = {0};
+        HeHallOwner ow;
+        HeHall h;
+        int code = he_owners_login(db, hall_code, password,
+                                   token, sizeof(token), &ow, &h, err, sizeof(err));
+        if (code != 200) {
+            send_error(c, code, err);
+            return;
+        }
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 2048);
+        he_strbuf_append(&sb, "{\"token\":");
+        he_strbuf_append_json_str(&sb, token);
+        he_strbuf_append(&sb, ",\"owner\":");
+        he_owner_to_json(&ow, &sb);
+        he_strbuf_append(&sb, ",\"hall\":");
+        he_hall_to_json(&h, &sb);
+        he_strbuf_append(&sb, "}");
+        char hdrs[512];
+        build_session_cookie_headers(hm, token, 604800, hdrs, sizeof(hdrs));
+        mg_http_reply(c, 200, hdrs, "%s", sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* Logout (revokes token in both Sessions and OwnerSessions) */
     if (mg_match(hm->uri, mg_str("/api/auth/logout"), NULL) && method_is(hm, "POST")) {
         char token[HE_MAX_TOKEN];
         bool from_cookie = false;
         if (extract_session_token(hm, token, sizeof(token), &from_cookie)) {
             if (!from_cookie || verify_cookie_csrf(hm)) {
                 he_users_logout(db, token);
+                he_owners_logout(db, token);
             }
         }
         char hdrs[512];
@@ -1411,6 +1496,563 @@ static void handle_api(struct mg_connection *c, struct mg_http_message *hm, HeSe
         return;
     }
 
+    /* ================================================================ */
+    /* Admin Hall Owners Management API                                 */
+    /* ================================================================ */
+
+    if (mg_match(hm->uri, mg_str("/api/admin/owners"), NULL)) {
+        if (method_is(hm, "GET")) {
+            HeUser u;
+            if (!require_auth(c, hm, db, &u, true)) return;
+            HeStrBuf sb;
+            he_strbuf_init(&sb, 4096);
+            he_strbuf_append(&sb, "{\"halls\":");
+            if (!he_owners_list_all_json(db, &sb)) {
+                he_strbuf_free(&sb);
+                send_error(c, 500, "Failed to load hall owner assignments.");
+                return;
+            }
+            he_strbuf_append(&sb, "}");
+            send_json(c, 200, sb.data);
+            he_strbuf_free(&sb);
+            return;
+        }
+        if (method_is(hm, "POST")) {
+            HeUser u;
+            if (!require_auth(c, hm, db, &u, true)) return;
+
+            int hall_id = (int)mg_json_get_long(hm->body, "$.hall_id", 0);
+            char hall_code[32], owner_name[128], email[128], phone[32], password[130];
+            json_copy_str(hm->body, "$.hall_code", hall_code, sizeof(hall_code));
+            json_copy_str(hm->body, "$.owner_name", owner_name, sizeof(owner_name));
+            json_copy_str(hm->body, "$.email", email, sizeof(email));
+            json_copy_str(hm->body, "$.phone", phone, sizeof(phone));
+            json_copy_str(hm->body, "$.password", password, sizeof(password));
+
+            HeHallOwner ow;
+            char err[256] = {0};
+            int code = he_owners_create_or_assign(db, hall_id, hall_code,
+                                                  owner_name, email, phone, password,
+                                                  &ow, err, sizeof(err));
+            if (code != 200 && code != 201) {
+                send_error(c, code, err);
+                return;
+            }
+            HeStrBuf sb;
+            he_strbuf_init(&sb, 1024);
+            he_strbuf_append(&sb, "{\"owner\":");
+            he_owner_to_json(&ow, &sb);
+            he_strbuf_append(&sb, "}");
+            send_json(c, code, sb.data);
+            he_strbuf_free(&sb);
+            return;
+        }
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/admin/owners/*/password"), caps) && method_is(hm, "PUT")) {
+        HeUser u;
+        if (!require_auth(c, hm, db, &u, true)) return;
+        int owner_id = parse_positive_int(caps[0]);
+        if (owner_id <= 0) { send_error(c, 400, "Invalid hall owner ID."); return; }
+
+        char new_password[130];
+        json_copy_str(hm->body, "$.password", new_password, sizeof(new_password));
+
+        char err[256] = {0};
+        int code = he_owners_reset_password(db, owner_id, new_password, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+        send_json(c, 200, "{\"ok\":true}");
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/admin/owners/*/active"), caps) && method_is(hm, "POST")) {
+        HeUser u;
+        if (!require_auth(c, hm, db, &u, true)) return;
+        int owner_id = parse_positive_int(caps[0]);
+        if (owner_id <= 0) { send_error(c, 400, "Invalid hall owner ID."); return; }
+
+        bool active = true;
+        mg_json_get_bool(hm->body, "$.is_active", &active);
+
+        char err[256] = {0};
+        int code = he_owners_set_active(db, owner_id, active ? 1 : 0, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+        send_json(c, 200, "{\"ok\":true}");
+        return;
+    }
+
+    /* ================================================================ */
+    /* Strictly Scoped Hall Owner Portal API (OwnerSessions ONLY)       */
+    /* NEVER trusts client-supplied hall_id / hall_code!                */
+    /* ================================================================ */
+
+    if (mg_match(hm->uri, mg_str("/api/owner/dashboard"), NULL) && method_is(hm, "GET")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        if (!reject_mismatched_hall_query(c, hm, &ow)) return;
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 4096);
+        if (!he_owners_get_dashboard_json(db, &ow, &sb)) {
+            he_strbuf_free(&sb);
+            send_error(c, 500, "Failed to load Hall Owner dashboard.");
+            return;
+        }
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/bookings"), NULL) && method_is(hm, "GET")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        if (!reject_mismatched_hall_query(c, hm, &ow)) return;
+
+        char period[16] = "all", ref_date[16] = "", specific_date[16] = "", status[24] = "", q[128] = "";
+        mg_http_get_var(&hm->query, "period", period, sizeof(period));
+        mg_http_get_var(&hm->query, "ref_date", ref_date, sizeof(ref_date));
+        mg_http_get_var(&hm->query, "date", specific_date, sizeof(specific_date));
+        mg_http_get_var(&hm->query, "status", status, sizeof(status));
+        mg_http_get_var(&hm->query, "q", q, sizeof(q));
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 4096);
+        he_strbuf_append(&sb, "{\"hall_code\":");
+        he_strbuf_append_json_str(&sb, ow.hall_code);
+        he_strbuf_append(&sb, ",\"bookings\":");
+        char err[256] = {0};
+        int code = he_owners_list_bookings_json(db, ow.hall_id, period, ref_date, specific_date,
+                                                status, q, &sb, err, sizeof(err));
+        if (code != 200) {
+            he_strbuf_free(&sb);
+            send_error(c, code, err);
+            return;
+        }
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/bookings/*/decide"), caps) && method_is(hm, "POST")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        int booking_id = parse_positive_int(caps[0]);
+        if (booking_id <= 0) { send_error(c, 400, "Invalid booking ID."); return; }
+
+        char status[24], remarks[HE_MAX_STR];
+        json_copy_str(hm->body, "$.status", status, sizeof(status));
+        json_copy_str(hm->body, "$.admin_remarks", remarks, sizeof(remarks));
+
+        HeBooking bout;
+        char err[256] = {0};
+        int code = he_owners_decide_booking(db, ow.hall_id, booking_id, status, remarks, &bout, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 1024);
+        he_strbuf_append(&sb, "{\"booking\":");
+        he_booking_to_json(&bout, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/bookings/*/payment-status"), caps) && method_is(hm, "POST")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        int booking_id = parse_positive_int(caps[0]);
+        if (booking_id <= 0) { send_error(c, 400, "Invalid booking ID."); return; }
+
+        char payment_status[24];
+        json_copy_str(hm->body, "$.payment_status", payment_status, sizeof(payment_status));
+
+        HeBooking bout;
+        char err[256] = {0};
+        int code = he_owners_update_payment_status(db, ow.hall_id, booking_id, payment_status, &bout, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 1024);
+        he_strbuf_append(&sb, "{\"booking\":");
+        he_booking_to_json(&bout, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/bookings/*"), caps) && method_is(hm, "GET")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        int booking_id = parse_positive_int(caps[0]);
+        if (booking_id <= 0) { send_error(c, 400, "Invalid booking ID."); return; }
+
+        HeBooking b;
+        if (!he_bookings_get_by_id(db, booking_id, &b)) {
+            send_error(c, 404, "Booking record not found.");
+            return;
+        }
+        if (b.hall_id != ow.hall_id) {
+            send_error(c, 403, "Access denied: booking does not belong to your assigned hall.");
+            return;
+        }
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 1024);
+        he_strbuf_append(&sb, "{\"booking\":");
+        he_booking_to_json(&b, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* Owner Hall Photo Management (strictly scoped to ow.hall_id) */
+    if (mg_match(hm->uri, mg_str("/api/owner/hall/photos/*/replace"), caps) && method_is(hm, "POST")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        int photo_id = parse_positive_int(caps[0]);
+        if (photo_id <= 0) { send_error(c, 400, "Invalid photo ID."); return; }
+
+        char caption[256] = {0};
+        struct mg_http_part part;
+        size_t ofs = 0;
+        const unsigned char *img_bytes = NULL;
+        size_t img_len = 0;
+        char filename[128] = {0};
+
+        while ((ofs = mg_http_next_multipart(hm->body, ofs, &part)) > 0) {
+            char pname[64];
+            mg_str_copy(part.name, pname, sizeof(pname));
+            if (strcmp(pname, "caption") == 0) {
+                mg_str_copy(part.body, caption, sizeof(caption));
+            } else if (part.filename.len > 0 && img_bytes == NULL) {
+                mg_str_copy(part.filename, filename, sizeof(filename));
+                img_bytes = (const unsigned char *)part.body.buf;
+                img_len = part.body.len;
+            }
+        }
+        if (!img_bytes || img_len == 0) {
+            send_error(c, 400, "Please attach a valid replacement image file (JPG, JPEG, PNG, or WEBP).");
+            return;
+        }
+
+        HeHallPhoto pout;
+        char err[256] = {0};
+        int code = he_hall_photos_replace(db, ctx->upload_dir, ow.hall_id, photo_id,
+                                          img_bytes, img_len, filename, caption,
+                                          &pout, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeHall h;
+        he_halls_get_by_id(db, ow.hall_id, &h);
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 2048);
+        he_strbuf_append(&sb, "{\"photo\":");
+        he_hall_photo_to_json(&pout, &sb);
+        he_strbuf_append(&sb, ",\"hall\":");
+        he_hall_to_json(&h, &sb);
+        he_strbuf_append(&sb, ",\"photos\":");
+        he_hall_photos_list_json(db, ow.hall_id, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/hall/photos/*/cover"), caps) && method_is(hm, "POST")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        int photo_id = parse_positive_int(caps[0]);
+        if (photo_id <= 0) { send_error(c, 400, "Invalid photo ID."); return; }
+
+        HeHallPhoto pout;
+        char err[256] = {0};
+        int code = he_hall_photos_set_cover(db, ow.hall_id, photo_id, &pout, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeHall h;
+        he_halls_get_by_id(db, ow.hall_id, &h);
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 2048);
+        he_strbuf_append(&sb, "{\"photo\":");
+        he_hall_photo_to_json(&pout, &sb);
+        he_strbuf_append(&sb, ",\"hall\":");
+        he_hall_to_json(&h, &sb);
+        he_strbuf_append(&sb, ",\"photos\":");
+        he_hall_photos_list_json(db, ow.hall_id, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/hall/photos/*"), caps) && method_is(hm, "DELETE")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        int photo_id = parse_positive_int(caps[0]);
+        if (photo_id <= 0) { send_error(c, 400, "Invalid photo ID."); return; }
+
+        char err[256] = {0};
+        int code = he_hall_photos_delete(db, ctx->upload_dir, ow.hall_id, photo_id, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeHall h;
+        he_halls_get_by_id(db, ow.hall_id, &h);
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 2048);
+        he_strbuf_append(&sb, "{\"ok\":true,\"hall\":");
+        he_hall_to_json(&h, &sb);
+        he_strbuf_append(&sb, ",\"photos\":");
+        he_hall_photos_list_json(db, ow.hall_id, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/hall/photos"), NULL)) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        if (!reject_mismatched_hall_query(c, hm, &ow)) return;
+
+        if (method_is(hm, "GET")) {
+            HeHall h;
+            if (!he_halls_get_by_id(db, ow.hall_id, &h)) {
+                send_error(c, 404, "Hall not found.");
+                return;
+            }
+            HeStrBuf sb;
+            he_strbuf_init(&sb, 2048);
+            he_strbuf_append(&sb, "{\"hall\":");
+            he_hall_to_json(&h, &sb);
+            he_strbuf_append(&sb, ",\"photos\":");
+            he_hall_photos_list_json(db, ow.hall_id, &sb);
+            he_strbuf_append(&sb, "}");
+            send_json(c, 200, sb.data);
+            he_strbuf_free(&sb);
+            return;
+        }
+        if (method_is(hm, "POST")) {
+            char shared_caption[256] = {0};
+            int cover_index = -1;
+            int set_first_cover = 0;
+
+            struct mg_http_part part;
+            size_t ofs = 0;
+            while ((ofs = mg_http_next_multipart(hm->body, ofs, &part)) > 0) {
+                if (part.filename.len == 0) {
+                    char pname[64], pval[256];
+                    mg_str_copy(part.name, pname, sizeof(pname));
+                    mg_str_copy(part.body, pval, sizeof(pval));
+                    if (strcmp(pname, "caption") == 0) he_strlcpy(shared_caption, pval, sizeof(shared_caption));
+                    else if (strcmp(pname, "cover_index") == 0) cover_index = atoi(pval);
+                    else if (strcmp(pname, "set_cover") == 0 && (strcmp(pval, "1") == 0 || strcmp(pval, "true") == 0)) set_first_cover = 1;
+                }
+            }
+            ofs = 0;
+            int file_count = 0;
+            while ((ofs = mg_http_next_multipart(hm->body, ofs, &part)) > 0) {
+                if (part.filename.len > 0) {
+                    char filename[128], ext[16], mime[32], err[256] = {0};
+                    mg_str_copy(part.filename, filename, sizeof(filename));
+                    if (!he_photo_validate_image((const unsigned char *)part.body.buf, part.body.len,
+                                                 filename, ext, sizeof(ext), mime, sizeof(mime),
+                                                 err, sizeof(err))) {
+                        send_error(c, 400, err);
+                        return;
+                    }
+                    file_count++;
+                }
+            }
+            if (file_count == 0) {
+                send_error(c, 400, "No image files attached. Select one or more JPG, PNG, or WEBP photos.");
+                return;
+            }
+
+            ofs = 0;
+            int idx = 0;
+            HeStrBuf uploaded_json;
+            he_strbuf_init(&uploaded_json, 1024);
+            he_strbuf_append(&uploaded_json, "[");
+            bool first_added = true;
+            while ((ofs = mg_http_next_multipart(hm->body, ofs, &part)) > 0) {
+                if (part.filename.len > 0) {
+                    char filename[128], err[256] = {0};
+                    mg_str_copy(part.filename, filename, sizeof(filename));
+                    int is_cov = ((cover_index >= 0 && idx == cover_index) || (set_first_cover && idx == 0)) ? 1 : 0;
+                    HeHallPhoto pout;
+                    int code = he_hall_photos_add(db, ctx->upload_dir, ow.hall_id,
+                                                  (const unsigned char *)part.body.buf, part.body.len,
+                                                  filename, shared_caption, is_cov,
+                                                  &pout, err, sizeof(err));
+                    if (code != 201) {
+                        he_strbuf_free(&uploaded_json);
+                        send_error(c, code, err);
+                        return;
+                    }
+                    if (!first_added) he_strbuf_append(&uploaded_json, ",");
+                    first_added = false;
+                    he_hall_photo_to_json(&pout, &uploaded_json);
+                    idx++;
+                }
+            }
+            he_strbuf_append(&uploaded_json, "]");
+
+            HeHall updated_hall;
+            he_halls_get_by_id(db, ow.hall_id, &updated_hall);
+            HeStrBuf sb;
+            he_strbuf_init(&sb, 4096);
+            he_strbuf_append(&sb, "{\"uploaded\":");
+            he_strbuf_append(&sb, uploaded_json.data);
+            he_strbuf_append(&sb, ",\"hall\":");
+            he_hall_to_json(&updated_hall, &sb);
+            he_strbuf_append(&sb, ",\"photos\":");
+            he_hall_photos_list_json(db, ow.hall_id, &sb);
+            he_strbuf_append(&sb, "}");
+            he_strbuf_free(&uploaded_json);
+            send_json(c, 201, sb.data);
+            he_strbuf_free(&sb);
+            return;
+        }
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/hall/location"), NULL) && method_is(hm, "PUT")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        HeHall loc_in;
+        parse_hall_json_fields(hm->body, &loc_in);
+
+        HeHall hout;
+        char err[256] = {0};
+        int code = he_halls_update_location(db, ow.hall_id, &loc_in, &hout, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 1024);
+        he_strbuf_append(&sb, "{\"hall\":");
+        he_hall_to_json(&hout, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/hall"), NULL)) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        if (!reject_mismatched_hall_query(c, hm, &ow)) return;
+
+        if (method_is(hm, "GET")) {
+            HeHall h;
+            if (!he_halls_get_by_id(db, ow.hall_id, &h)) {
+                send_error(c, 404, "Hall not found.");
+                return;
+            }
+            HeStrBuf sb;
+            he_strbuf_init(&sb, 2048);
+            he_strbuf_append(&sb, "{\"hall\":");
+            he_hall_to_json(&h, &sb);
+            he_strbuf_append(&sb, ",\"photos\":");
+            he_hall_photos_list_json(db, ow.hall_id, &sb);
+            he_strbuf_append(&sb, "}");
+            send_json(c, 200, sb.data);
+            he_strbuf_free(&sb);
+            return;
+        }
+        if (method_is(hm, "PUT")) {
+            long body_hid = mg_json_get_long(hm->body, "$.id", 0);
+            if (body_hid > 0 && (int)body_hid != ow.hall_id) {
+                send_error(c, 403, "Access denied: you can only update your assigned hall.");
+                return;
+            }
+            HeHall hin;
+            parse_hall_json_fields(hm->body, &hin);
+            HeHall hout;
+            char err[256] = {0};
+            int code = he_halls_update(db, ow.hall_id, &hin, &hout, err, sizeof(err));
+            if (code != 200) { send_error(c, code, err); return; }
+
+            HeStrBuf sb;
+            he_strbuf_init(&sb, 1024);
+            he_strbuf_append(&sb, "{\"hall\":");
+            he_hall_to_json(&hout, &sb);
+            he_strbuf_append(&sb, "}");
+            send_json(c, 200, sb.data);
+            he_strbuf_free(&sb);
+            return;
+        }
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/maintenance/*/status"), caps) && method_is(hm, "POST")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        int maint_id = parse_positive_int(caps[0]);
+        if (maint_id <= 0) { send_error(c, 400, "Invalid maintenance ID."); return; }
+
+        char status[24];
+        json_copy_str(hm->body, "$.status", status, sizeof(status));
+
+        HeMaintenance mout;
+        char err[256] = {0};
+        int code = he_owners_update_maintenance_status(db, ow.hall_id, maint_id, status, &mout, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 1024);
+        he_strbuf_append(&sb, "{\"maintenance\":");
+        he_maintenance_to_json(&mout, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    if (mg_match(hm->uri, mg_str("/api/owner/maintenance"), NULL)) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        if (!reject_mismatched_hall_query(c, hm, &ow)) return;
+
+        if (method_is(hm, "GET")) {
+            HeStrBuf sb;
+            he_strbuf_init(&sb, 2048);
+            he_strbuf_append(&sb, "{\"maintenance\":");
+            if (!he_owners_list_maintenance_json(db, ow.hall_id, &sb)) {
+                he_strbuf_free(&sb);
+                send_error(c, 500, "Failed to load hall maintenance schedule.");
+                return;
+            }
+            he_strbuf_append(&sb, "}");
+            send_json(c, 200, sb.data);
+            he_strbuf_free(&sb);
+            return;
+        }
+        if (method_is(hm, "POST")) {
+            char title[160], desc[HE_MAX_STR], sdate[16], edate[16];
+            json_copy_str(hm->body, "$.title", title, sizeof(title));
+            json_copy_str(hm->body, "$.description", desc, sizeof(desc));
+            json_copy_str(hm->body, "$.start_date", sdate, sizeof(sdate));
+            json_copy_str(hm->body, "$.end_date", edate, sizeof(edate));
+
+            HeMaintenance mout;
+            char err[256] = {0};
+            /* Always force ow.hall_id and NULL created_by (Users FK) */
+            int code = he_maintenance_create(db, ow.hall_id, title, desc, sdate, edate,
+                                             0, &mout, err, sizeof(err));
+            if (code != 201) { send_error(c, code, err); return; }
+
+            HeStrBuf sb;
+            he_strbuf_init(&sb, 1024);
+            he_strbuf_append(&sb, "{\"maintenance\":");
+            he_maintenance_to_json(&mout, &sb);
+            he_strbuf_append(&sb, "}");
+            send_json(c, 201, sb.data);
+            he_strbuf_free(&sb);
+            return;
+        }
+    }
+
     send_error(c, 404, "API endpoint not found.");
 }
 
@@ -1426,16 +2068,30 @@ static void ev_handler(struct mg_connection *c, int ev, void *ev_data) {
         return;
     }
 
-    /* Securely serve persistently uploaded hall photos from /uploads/halls/<id>/<file> (authenticated) */
+    /* Securely serve persistently uploaded hall photos from /uploads/halls/<id>/<file> (authenticated user OR assigned owner ONLY) */
     if (mg_match(hm->uri, mg_str("/uploads/halls/*/*"), caps) && method_is(hm, "GET")) {
-        HeUser u;
-        if (!require_auth(c, hm, ctx->db, &u, false)) return;
-
         int hall_id = parse_positive_int(caps[0]);
         char fname[128];
         mg_str_copy(caps[1], fname, sizeof(fname));
         if (hall_id <= 0 || !is_safe_upload_segment(fname, true)) {
             send_error(c, 400, "Invalid upload path.");
+            return;
+        }
+
+        char token[HE_MAX_TOKEN];
+        bool from_cookie = false;
+        bool has_tok = extract_session_token(hm, token, sizeof(token), &from_cookie);
+        HeUser u;
+        HeHallOwner ow;
+        if (has_tok && he_users_verify_token(ctx->db, token, &u)) {
+            /* Authorized customer or admin */
+        } else if (has_tok && he_owners_verify_token(ctx->db, token, &ow)) {
+            if (ow.hall_id != hall_id) {
+                send_error(c, 403, "Access denied: you may only view photos for your assigned hall.");
+                return;
+            }
+        } else {
+            send_error(c, 401, "Authentication required. Please sign in.");
             return;
         }
         char full_path[600];

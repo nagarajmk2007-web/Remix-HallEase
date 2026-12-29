@@ -126,13 +126,13 @@ curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/1/calendar?month=
 BK1=$(curl -fsS -X POST "$BASE/api/bookings" \
   -H "Authorization: Bearer $USR_TOK" \
   -H "Content-Type: application/json" \
-  -d '{"hall_id":1,"event_title":"Winter Choir Rehearsal","event_type":"Cultural Performance","attendees":120,"booking_date":"2026-12-20","start_time":"14:00","end_time":"17:00","notes":"Piano tuning needed"}')
+  -d '{"hall_id":1,"event_title":"Winter Choir Rehearsal","event_type":"Cultural Performance","attendees":120,"booking_date":"2027-01-20","start_time":"14:00","end_time":"17:00","notes":"Piano tuning needed"}')
 BK1_ID=$(printf '%s' "$BK1" | python3 -c "import sys,json;print(json.load(sys.stdin)['booking']['id'])")
 
 CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/bookings" \
   -H "Authorization: Bearer $USR_TOK" \
   -H "Content-Type: application/json" \
-  -d '{"hall_id":1,"event_title":"Overlap Event","event_type":"Meeting","attendees":50,"booking_date":"2026-12-20","start_time":"15:00","end_time":"18:00"}')
+  -d '{"hall_id":1,"event_title":"Overlap Event","event_type":"Meeting","attendees":50,"booking_date":"2027-01-20","start_time":"15:00","end_time":"18:00"}')
 [ "$CODE" = "409" ]
 
 echo "[E2E 6/9] Verifying admin approval, confirmation code & maintenance block..."
@@ -144,12 +144,12 @@ curl -fsS -X POST "$BASE/api/admin/bookings/$BK1_ID/decide" \
 curl -fsS -X POST "$BASE/api/maintenance" \
   -H "Authorization: Bearer $ADM_TOK" \
   -H "Content-Type: application/json" \
-  -d '{"hall_id":2,"title":"Floor Sealing","description":"Annual coat","start_date":"2026-12-28","end_date":"2026-12-29"}' | grep -q "Scheduled"
+  -d '{"hall_id":2,"title":"Floor Sealing","description":"Annual coat","start_date":"2027-01-28","end_date":"2027-01-29"}' | grep -q "Scheduled"
 
 M_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/bookings" \
   -H "Authorization: Bearer $USR_TOK" \
   -H "Content-Type: application/json" \
-  -d '{"hall_id":2,"event_title":"Blocked Event","event_type":"Meeting","attendees":40,"booking_date":"2026-12-28","start_time":"10:00","end_time":"12:00"}')
+  -d '{"hall_id":2,"event_title":"Blocked Event","event_type":"Meeting","attendees":40,"booking_date":"2027-01-28","start_time":"10:00","end_time":"12:00"}')
 [ "$M_CODE" = "409" ]
 
 echo "[E2E 7/9] Verifying admin dashboard stats & user cancellation..."
@@ -163,7 +163,7 @@ curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?q=Grand%20
 curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?min_price=6000&max_price=15000&min_capacity=200&facilities=Air%20Conditioning,Parking,Wi-Fi&sort=price_asc" | grep -q '"total":'
 curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?page=1&limit=2&sort=capacity_desc" | grep -q '"total_pages":3'
 
-MAINT_EXCL=$(curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?q=Cedar&event_date=2026-12-28")
+MAINT_EXCL=$(curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?q=Cedar&event_date=2027-01-28")
 printf '%s' "$MAINT_EXCL" | grep -q '"total":0'
 
 BK_EXCL=$(curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?q=Grand%20Civic&event_date=2026-11-28")
@@ -195,7 +195,7 @@ curl -fsS -b "$USER_COOKIES" "$BASE/api/auth/status" | grep -q '"email":"jordan@
 BK2=$(curl -fsS -b "$USER_COOKIES" -X POST "$BASE/api/bookings" \
   -H "Content-Type: application/json" \
   -H "X-Requested-With: HallEase-SPA" \
-  -d '{"hall_id":1,"event_title":"Cookie Session Event","event_type":"Meeting","attendees":30,"booking_date":"2026-12-22","start_time":"10:00","end_time":"12:00"}')
+  -d '{"hall_id":1,"event_title":"Cookie Session Event","event_type":"Meeting","attendees":30,"booking_date":"2027-01-22","start_time":"10:00","end_time":"12:00"}')
 printf '%s' "$BK2" | grep -q '"Cookie Session Event"'
 
 # Regular member cookie & token are strictly forbidden from ALL admin endpoints (403)
@@ -294,6 +294,121 @@ NORM_BK=$(curl -fsS -H "Authorization: Bearer $USR_TOK" -X POST "$BASE/api/booki
   -d "{\"hall_id\":5,\"event_title\":\"Planned Future Summit\",\"event_type\":\"Meeting\",\"attendees\":20,\"booking_date\":\"$NORM_DATE\",\"start_time\":\"10:00\",\"end_time\":\"12:00\"}")
 printf '%s' "$NORM_BK" | grep -q '"is_emergency":false'
 printf '%s' "$NORM_BK" | grep -q '"emergency_charge":0.00'
+
+echo "[E2E 11/11] Verifying Hall Owner Portal, strict single-hall isolation, hall updates & photo isolation..."
+for ROUTE in "/owner/login" "/owner" "/owner/bookings" "/owner/hall" "/owner/availability" "/admin/owners"; do
+  RCODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE$ROUTE")
+  [ "$RCODE" = "200" ] || { echo "Expected 200 on $ROUTE, got $RCODE"; exit 1; }
+done
+
+# Unauthenticated callers blocked from owner endpoints (401)
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/owner/dashboard")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/owner/bookings")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/owner/hall")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/admin/owners")" = "401" ]
+
+# Re-login admin & customer via Bearer tokens (ADM_TOK and USR_TOK are still valid in DB)
+# Admin provisions Owner 1 (HALL001) and Owner 2 (HALL002)
+curl -fsS -X POST "$BASE/api/admin/owners" \
+  -H "Authorization: Bearer $ADM_TOK" \
+  -H "Content-Type: application/json" \
+  -d '{"hall_id":1,"hall_code":"HALL001","owner_name":"Arjun Mehta","email":"arjun@hall1.org","phone":"+91-98450-11111","password":"OwnerOne#2026"}' \
+  | grep -q '"hall_code":"HALL001"'
+
+curl -fsS -X POST "$BASE/api/admin/owners" \
+  -H "Authorization: Bearer $ADM_TOK" \
+  -H "Content-Type: application/json" \
+  -d '{"hall_id":2,"hall_code":"HALL002","owner_name":"Priya Nair","email":"priya@hall2.org","phone":"+91-98450-22222","password":"OwnerTwo#2026"}' \
+  | grep -q '"hall_code":"HALL002"'
+
+# Wrong password fails (401)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/owner/login" -H "Content-Type: application/json" -d '{"hall_code":"HALL001","password":"BadPassword"}')" = "401" ]
+
+# Customer token cannot access /api/owner/* (401)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $USR_TOK" "$BASE/api/owner/dashboard")" = "401" ]
+
+# Owner 1 logs in via Hall ID + Password
+OW1_RES=$(curl -fsS -X POST "$BASE/api/auth/owner/login" \
+  -H "Content-Type: application/json" \
+  -d '{"hall_code":"hall001","password":"OwnerOne#2026"}')
+OW1_TOK=$(printf '%s' "$OW1_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+printf '%s' "$OW1_RES" | grep -q '"hall_code":"HALL001"'
+
+# Owner 2 logs in via Hall ID + Password
+OW2_RES=$(curl -fsS -X POST "$BASE/api/auth/owner/login" \
+  -H "Content-Type: application/json" \
+  -d '{"hall_code":"HALL002","password":"OwnerTwo#2026"}')
+OW2_TOK=$(printf '%s' "$OW2_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+printf '%s' "$OW2_RES" | grep -q '"hall_code":"HALL002"'
+
+# Create distinct future bookings on HALL001 and HALL002 for strict isolation verification
+OW_B1=$(curl -fsS -X POST "$BASE/api/bookings" \
+  -H "Authorization: Bearer $USR_TOK" \
+  -H "Content-Type: application/json" \
+  -d '{"hall_id":1,"event_title":"Hall1 Private Concert","event_type":"Cultural Performance","attendees":80,"booking_date":"2027-01-24","start_time":"10:00","end_time":"12:00"}')
+OW_B1_ID=$(printf '%s' "$OW_B1" | python3 -c "import sys,json;print(json.load(sys.stdin)['booking']['id'])")
+OW_B1_CODE=$(printf '%s' "$OW_B1" | python3 -c "import sys,json;print(json.load(sys.stdin)['booking']['booking_code'])")
+
+OW_B2=$(curl -fsS -X POST "$BASE/api/bookings" \
+  -H "Authorization: Bearer $USR_TOK" \
+  -H "Content-Type: application/json" \
+  -d '{"hall_id":2,"event_title":"Hall2 Private Summit","event_type":"Seminar","attendees":40,"booking_date":"2027-01-24","start_time":"14:00","end_time":"16:00"}')
+OW_B2_ID=$(printf '%s' "$OW_B2" | python3 -c "import sys,json;print(json.load(sys.stdin)['booking']['id'])")
+
+# Owner 1 sees ONLY HALL001 bookings; Owner 2 sees ONLY HALL002 bookings
+OW1_LIST=$(curl -fsS -H "Authorization: Bearer $OW1_TOK" "$BASE/api/owner/bookings")
+printf '%s' "$OW1_LIST" | grep -q "Hall1 Private Concert"
+if printf '%s' "$OW1_LIST" | grep -q "Hall2 Private Summit"; then
+  echo "SECURITY FAIL: Owner 1 received HALL002 booking!"
+  exit 1
+fi
+
+OW2_LIST=$(curl -fsS -H "Authorization: Bearer $OW2_TOK" "$BASE/api/owner/bookings")
+printf '%s' "$OW2_LIST" | grep -q "Hall2 Private Summit"
+if printf '%s' "$OW2_LIST" | grep -q "Hall1 Private Concert"; then
+  echo "SECURITY FAIL: Owner 2 received HALL001 booking!"
+  exit 1
+fi
+
+# Search by exact booking code works
+curl -fsS -H "Authorization: Bearer $OW1_TOK" "$BASE/api/owner/bookings?q=$OW_B1_CODE" | grep -q "Hall1 Private Concert"
+
+# URL / query-string tampering rejected (403)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW1_TOK" "$BASE/api/owner/bookings?hall_id=2")" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW1_TOK" "$BASE/api/owner/bookings?hall_code=HALL002")" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW1_TOK" "$BASE/api/owner/bookings/$OW_B2_ID")" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW1_TOK" -X POST "$BASE/api/owner/bookings/$OW_B2_ID/decide" -H "Content-Type: application/json" -d '{"status":"Approved"}')" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW1_TOK" -X POST "$BASE/api/owner/bookings/$OW_B2_ID/payment-status" -H "Content-Type: application/json" -d '{"payment_status":"Paid"}')" = "403" ]
+
+# Owner token rejected on admin routes (401/403)
+ADM_RC=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW1_TOK" "$BASE/api/admin/dashboard")
+[ "$ADM_RC" = "401" ] || [ "$ADM_RC" = "403" ] || { echo "Expected 401/403 for owner on /api/admin/dashboard, got $ADM_RC"; exit 1; }
+
+# Owner 1 approves own booking & updates payment status
+curl -fsS -H "Authorization: Bearer $OW1_TOK" -X POST "$BASE/api/owner/bookings/$OW_B1_ID/decide" \
+  -H "Content-Type: application/json" -d '{"status":"Approved","admin_remarks":"Confirmed by owner"}' | grep -q '"Approved"'
+curl -fsS -H "Authorization: Bearer $OW1_TOK" -X POST "$BASE/api/owner/bookings/$OW_B1_ID/payment-status" \
+  -H "Content-Type: application/json" -d '{"payment_status":"Paid"}' | grep -q '"payment_status":"Paid"'
+
+# Owner 1 updates own hall details -> immediately visible on customer GET /api/halls/1
+curl -fsS -H "Authorization: Bearer $OW1_TOK" -X PUT "$BASE/api/owner/hall" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Grand Civic Auditorium","location":"Downtown Civic Plaza","capacity":520,"price_per_hour":1350,"price_per_day":10800,"description":"Owner-updated flagship auditorium.","facilities":"Stage Lighting, Air Conditioning, Wi-Fi, Parking","contact_name":"Arjun Mehta","contact_phone":"+91-98450-11111","contact_email":"arjun@hall1.org","status":"Available"}' \
+  | grep -q '"capacity":520'
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/1" | grep -q 'Owner-updated flagship auditorium.'
+
+# Owner 1 uploads photo -> Owner 2 gets 403 trying to view HALL001 photo
+OW_UP=$(curl -fsS -X POST "$BASE/api/owner/hall/photos" \
+  -H "Authorization: Bearer $OW1_TOK" \
+  -F "caption=Owner Uploaded Hall1 Photo" \
+  -F "photos=@/tmp/e2e_good.png")
+OW_PHOTO_URL=$(printf '%s' "$OW_UP" | python3 -c "import sys,json;print(json.load(sys.stdin)['uploaded'][0]['file_path'])")
+curl -fsS -H "Authorization: Bearer $OW1_TOK" -o /dev/null -w "%{http_code}\n" "$BASE$OW_PHOTO_URL" | grep -q "200"
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW2_TOK" "$BASE$OW_PHOTO_URL")" = "403" ]
+
+# Owner logout revokes token (401)
+curl -fsS -H "Authorization: Bearer $OW1_TOK" -X POST "$BASE/api/auth/logout" -d '{}' | grep -q '"ok":true'
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW1_TOK" "$BASE/api/owner/dashboard")" = "401" ]
 
 # Admin logout revokes admin session cookie & blocks subsequent /api/admin/dashboard access
 curl -fsS -b "$ADMIN_COOKIES" -c "$ADMIN_COOKIES" -X POST "$BASE/api/auth/logout" \

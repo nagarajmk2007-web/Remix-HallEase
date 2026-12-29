@@ -75,6 +75,7 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
     const char *sql_halls =
         "CREATE TABLE IF NOT EXISTS Halls ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  hall_code TEXT NOT NULL DEFAULT '',"
         "  name TEXT NOT NULL UNIQUE,"
         "  location TEXT NOT NULL,"
         "  full_address TEXT NOT NULL DEFAULT '',"
@@ -132,6 +133,7 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
         "  emergency_charge REAL NOT NULL DEFAULT 0,"
         "  notes TEXT NOT NULL DEFAULT '',"
         "  status TEXT NOT NULL DEFAULT 'Pending' CHECK(status IN ('Pending', 'Approved', 'Rejected', 'Cancelled')),"
+        "  payment_status TEXT NOT NULL DEFAULT 'Pending' CHECK(payment_status IN ('Pending', 'Paid', 'Unpaid', 'Refunded')),"
         "  admin_remarks TEXT NOT NULL DEFAULT '',"
         "  confirmation_code TEXT NOT NULL DEFAULT '',"
         "  created_at TEXT NOT NULL DEFAULT (datetime('now')),"
@@ -178,7 +180,7 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
         "  updated_at TEXT NOT NULL DEFAULT (datetime('now'))"
         ");";
 
-    /* Sessions Table for Bearer/Cookie Authentication */
+    /* Sessions Table for Bearer/Cookie Authentication (Customer & Admin) */
     const char *sql_sessions =
         "CREATE TABLE IF NOT EXISTS Sessions ("
         "  token TEXT PRIMARY KEY,"
@@ -187,6 +189,40 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
         "  expires_at TEXT NOT NULL,"
         "  created_at TEXT NOT NULL DEFAULT (datetime('now')),"
         "  FOREIGN KEY(user_id) REFERENCES Users(id) ON DELETE CASCADE"
+        ");";
+
+    /* 7. Hall Owners & Dedicated Owner Sessions Tables (Isolated from Customer/Admin Sessions) */
+    const char *sql_hall_owners =
+        "CREATE TABLE IF NOT EXISTS HallOwners ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  owner_name TEXT NOT NULL,"
+        "  email TEXT NOT NULL DEFAULT '',"
+        "  phone TEXT NOT NULL DEFAULT '',"
+        "  password_hash TEXT NOT NULL,"
+        "  is_active INTEGER NOT NULL DEFAULT 1,"
+        "  last_login_at TEXT NOT NULL DEFAULT '',"
+        "  created_at TEXT NOT NULL DEFAULT (datetime('now'))"
+        ");";
+
+    const char *sql_hall_owner_halls =
+        "CREATE TABLE IF NOT EXISTS HallOwnerHalls ("
+        "  owner_id INTEGER NOT NULL,"
+        "  hall_id INTEGER NOT NULL,"
+        "  assigned_at TEXT NOT NULL DEFAULT (datetime('now')),"
+        "  PRIMARY KEY(owner_id, hall_id),"
+        "  FOREIGN KEY(owner_id) REFERENCES HallOwners(id) ON DELETE CASCADE,"
+        "  FOREIGN KEY(hall_id) REFERENCES Halls(id) ON DELETE CASCADE"
+        ");";
+
+    const char *sql_owner_sessions =
+        "CREATE TABLE IF NOT EXISTS OwnerSessions ("
+        "  token TEXT PRIMARY KEY,"
+        "  owner_id INTEGER NOT NULL,"
+        "  active_hall_id INTEGER NOT NULL,"
+        "  expires_at TEXT NOT NULL,"
+        "  created_at TEXT NOT NULL DEFAULT (datetime('now')),"
+        "  FOREIGN KEY(owner_id) REFERENCES HallOwners(id) ON DELETE CASCADE,"
+        "  FOREIGN KEY(active_hall_id) REFERENCES Halls(id) ON DELETE CASCADE"
         ");";
 
     const char *sql_indexes =
@@ -200,8 +236,11 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
         "CREATE INDEX IF NOT EXISTS idx_hall_photos_hall ON HallPhotos(hall_id, is_cover, sort_order, id);"
         "CREATE INDEX IF NOT EXISTS idx_halls_name ON Halls(name);"
         "CREATE INDEX IF NOT EXISTS idx_halls_status ON Halls(status);"
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_halls_code ON Halls(hall_code);"
         "CREATE INDEX IF NOT EXISTS idx_halls_location_fields ON Halls(state, district, city, village_or_town, pin_code);"
-        "CREATE INDEX IF NOT EXISTS idx_halls_price_cap ON Halls(price_per_day, price_per_hour, capacity);";
+        "CREATE INDEX IF NOT EXISTS idx_halls_price_cap ON Halls(price_per_day, price_per_hour, capacity);"
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_hall_owner_halls_hall ON HallOwnerHalls(hall_id);"
+        "CREATE INDEX IF NOT EXISTS idx_owner_sessions_owner ON OwnerSessions(owner_id);";
 
     if (!exec_sql(db, sql_users) ||
         !exec_sql(db, sql_halls) ||
@@ -210,13 +249,17 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
         !exec_sql(db, sql_maintenance) ||
         !exec_sql(db, sql_admin) ||
         !exec_sql(db, sql_emergency_settings) ||
-        !exec_sql(db, sql_sessions)) {
+        !exec_sql(db, sql_sessions) ||
+        !exec_sql(db, sql_hall_owners) ||
+        !exec_sql(db, sql_hall_owner_halls) ||
+        !exec_sql(db, sql_owner_sessions)) {
         sqlite3_close(db);
         return false;
     }
 
     /* Idempotent migrations for pre-existing databases BEFORE indexing */
-    if (!ensure_column(db, "Halls", "latitude", "REAL NOT NULL DEFAULT 0") ||
+    if (!ensure_column(db, "Halls", "hall_code", "TEXT NOT NULL DEFAULT ''") ||
+        !ensure_column(db, "Halls", "latitude", "REAL NOT NULL DEFAULT 0") ||
         !ensure_column(db, "Halls", "longitude", "REAL NOT NULL DEFAULT 0") ||
         !ensure_column(db, "Halls", "full_address", "TEXT NOT NULL DEFAULT ''") ||
         !ensure_column(db, "Halls", "village_or_town", "TEXT NOT NULL DEFAULT ''") ||
@@ -230,10 +273,16 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
         !ensure_column(db, "Halls", "contact_email", "TEXT NOT NULL DEFAULT ''") ||
         !ensure_column(db, "Bookings", "is_emergency", "INTEGER NOT NULL DEFAULT 0") ||
         !ensure_column(db, "Bookings", "base_price", "REAL NOT NULL DEFAULT 0") ||
-        !ensure_column(db, "Bookings", "emergency_charge", "REAL NOT NULL DEFAULT 0")) {
+        !ensure_column(db, "Bookings", "emergency_charge", "REAL NOT NULL DEFAULT 0") ||
+        !ensure_column(db, "Bookings", "payment_status", "TEXT NOT NULL DEFAULT 'Pending'")) {
         sqlite3_close(db);
         return false;
     }
+
+    /* Safely backfill unique hall_code (HALL001, HALL002, ...) for existing halls */
+    exec_sql(db,
+        "UPDATE Halls SET hall_code = printf('HALL%03d', id) "
+        "WHERE hall_code IS NULL OR TRIM(hall_code) = '';");
 
     /* Safely backfill base_price for existing non-emergency booking records */
     exec_sql(db,
@@ -448,32 +497,35 @@ bool he_db_seed(sqlite3 *db) {
 
     if (query_count(db, "SELECT COUNT(*) FROM Halls;") == 0) {
         const char *ins_h =
-            "INSERT INTO Halls (name, location, full_address, village_or_town, city, district, state, pin_code, "
+            "INSERT INTO Halls (hall_code, name, location, full_address, village_or_town, city, district, state, pin_code, "
             "capacity, price_per_hour, price_per_day, latitude, longitude, description, facilities, image_url, "
             "contact_name, contact_phone, contact_email, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Available');";
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Available');";
         for (size_t i = 0; i < sizeof(halls) / sizeof(halls[0]); ++i) {
+            char seed_code[24];
+            snprintf(seed_code, sizeof(seed_code), "HALL%03zu", i + 1);
             sqlite3_stmt *st = NULL;
             if (sqlite3_prepare_v2(db, ins_h, -1, &st, NULL) == SQLITE_OK) {
-                sqlite3_bind_text(st, 1, halls[i].name, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 2, halls[i].location, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 3, halls[i].full_address, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 4, halls[i].village_or_town, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 5, halls[i].city, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 6, halls[i].district, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 7, halls[i].state, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 8, halls[i].pin_code, -1, SQLITE_STATIC);
-                sqlite3_bind_int(st, 9, halls[i].capacity);
-                sqlite3_bind_double(st, 10, halls[i].price_per_hour);
-                sqlite3_bind_double(st, 11, halls[i].price_per_day);
-                sqlite3_bind_double(st, 12, halls[i].latitude);
-                sqlite3_bind_double(st, 13, halls[i].longitude);
-                sqlite3_bind_text(st, 14, halls[i].desc, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 15, halls[i].facilities, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 16, halls[i].img, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 17, halls[i].contact_name, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 18, halls[i].contact_phone, -1, SQLITE_STATIC);
-                sqlite3_bind_text(st, 19, halls[i].contact_email, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 1, seed_code, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(st, 2, halls[i].name, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 3, halls[i].location, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 4, halls[i].full_address, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 5, halls[i].village_or_town, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 6, halls[i].city, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 7, halls[i].district, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 8, halls[i].state, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 9, halls[i].pin_code, -1, SQLITE_STATIC);
+                sqlite3_bind_int(st, 10, halls[i].capacity);
+                sqlite3_bind_double(st, 11, halls[i].price_per_hour);
+                sqlite3_bind_double(st, 12, halls[i].price_per_day);
+                sqlite3_bind_double(st, 13, halls[i].latitude);
+                sqlite3_bind_double(st, 14, halls[i].longitude);
+                sqlite3_bind_text(st, 15, halls[i].desc, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 16, halls[i].facilities, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 17, halls[i].img, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 18, halls[i].contact_name, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 19, halls[i].contact_phone, -1, SQLITE_STATIC);
+                sqlite3_bind_text(st, 20, halls[i].contact_email, -1, SQLITE_STATIC);
                 sqlite3_step(st);
                 sqlite3_finalize(st);
             }
@@ -522,6 +574,11 @@ bool he_db_seed(sqlite3 *db) {
             "UPDATE Halls SET price_per_day = ROUND(price_per_hour * 8, 2) "
             "WHERE price_per_day <= 0 AND price_per_hour > 0;");
     }
+
+    /* Ensure every hall (including newly seeded halls) has a unique hall_code */
+    exec_sql(db,
+        "UPDATE Halls SET hall_code = printf('HALL%03d', id) "
+        "WHERE hall_code IS NULL OR TRIM(hall_code) = '';");
 
     /* Ensure every hall has at least one initial cover photo row in HallPhotos */
     exec_sql(db,

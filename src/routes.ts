@@ -1,8 +1,10 @@
-import type { AppView, PendingBookingIntent } from './types';
+import type { AppView, OwnerPortalTab, PendingBookingIntent } from './types';
 
 export interface ParsedRoute {
   view: AppView;
   hallId?: number;
+  ownerTab?: OwnerPortalTab;
+  tamperedOwnerHallCode?: string;
   presetDate?: string;
   focusBooking?: boolean;
   focusSearch?: boolean;
@@ -74,6 +76,31 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedRo
     return { view: 'profile' };
   }
 
+  if (path === '/owner/login') {
+    return { view: 'owner-login' };
+  }
+  if (path === '/owner') {
+    return { view: 'owner-dashboard', ownerTab: 'overview' };
+  }
+  if (path === '/owner/bookings') {
+    return { view: 'owner-dashboard', ownerTab: 'bookings' };
+  }
+  if (path === '/owner/hall' || path === '/owner/photos') {
+    return { view: 'owner-dashboard', ownerTab: 'hall' };
+  }
+  if (path === '/owner/availability') {
+    return { view: 'owner-dashboard', ownerTab: 'availability' };
+  }
+  const ownerTamperMatch = path.match(/^\/owner\/([A-Za-z0-9_-]+)$/);
+  if (ownerTamperMatch) {
+    return {
+      view: 'owner-dashboard',
+      ownerTab: 'overview',
+      tamperedOwnerHallCode: ownerTamperMatch[1].toUpperCase(),
+      canonicalPath: '/owner',
+    };
+  }
+
   if (path === '/admin/login') {
     return { view: 'admin-login' };
   }
@@ -82,6 +109,9 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedRo
   }
   if (path === '/admin/halls') {
     return { view: 'admin-halls' };
+  }
+  if (path === '/admin/owners') {
+    return { view: 'admin-owners' };
   }
   if (path === '/admin/bookings') {
     return { view: 'admin-bookings' };
@@ -100,6 +130,7 @@ export function buildUrlForView(
   view: AppView,
   opts?: {
     hallId?: number;
+    ownerTab?: OwnerPortalTab;
     presetDate?: string;
     focusBooking?: boolean;
     pendingBooking?: PendingBookingIntent | null;
@@ -140,6 +171,15 @@ export function buildUrlForView(
     }
     case 'admin-login':
       return '/admin/login';
+    case 'owner-login':
+      return '/owner/login';
+    case 'owner-dashboard': {
+      const tab = opts?.ownerTab;
+      if (tab === 'bookings') return '/owner/bookings';
+      if (tab === 'hall') return '/owner/hall';
+      if (tab === 'availability') return '/owner/availability';
+      return '/owner';
+    }
     case 'my-bookings':
       return '/my-bookings';
     case 'profile':
@@ -148,6 +188,8 @@ export function buildUrlForView(
       return '/admin';
     case 'admin-halls':
       return '/admin/halls';
+    case 'admin-owners':
+      return '/admin/owners';
     case 'admin-bookings':
       return '/admin/bookings';
     case 'admin-maintenance':
