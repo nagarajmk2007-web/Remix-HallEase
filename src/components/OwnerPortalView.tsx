@@ -10,8 +10,10 @@ import {
   LayoutGrid,
   LogOut,
   MapPin,
+  MessageSquare,
   Phone,
   Search,
+  Star,
   User as UserIcon,
   Wrench,
   XCircle,
@@ -22,6 +24,7 @@ import type {
   Hall,
   HallOwner,
   HallPhoto,
+  HallReviewsResponse,
   HallStatus,
   Maintenance,
   MaintenanceStatus,
@@ -31,6 +34,7 @@ import type {
 } from '../types';
 import { HallLocationModal } from './HallLocationModal';
 import { HallPhotoManagerModal } from './HallPhotoManagerModal';
+import { formatReviewDate, RatingDistributionBars, StarDisplay } from './StarRating';
 import { StatusLabel } from './StatusLabel';
 
 interface OwnerPortalViewProps {
@@ -128,6 +132,13 @@ export function OwnerPortalView({
   const [maintDesc, setMaintDesc] = useState('');
   const [creatingMaint, setCreatingMaint] = useState(false);
 
+  /* Reviews state (strictly scoped to owner's hall) */
+  const [ownerReviewsData, setOwnerReviewsData] = useState<HallReviewsResponse | null>(null);
+  const [loadingReviews, setLoadingReviews] = useState(false);
+  const [respondingId, setRespondingId] = useState<number | null>(null);
+  const [responseDraft, setResponseDraft] = useState('');
+  const [savingResponse, setSavingResponse] = useState(false);
+
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
@@ -201,6 +212,18 @@ export function OwnerPortalView({
     }
   }, [pushToast]);
 
+  const loadOwnerReviews = useCallback(async () => {
+    setLoadingReviews(true);
+    try {
+      const res = await HallEaseAPI.ownerReviews();
+      setOwnerReviewsData(res);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed to load hall reviews.', 'error');
+    } finally {
+      setLoadingReviews(false);
+    }
+  }, [pushToast]);
+
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
@@ -210,8 +233,10 @@ export function OwnerPortalView({
       loadBookings();
     } else if (tab === 'availability') {
       loadMaintenance();
+    } else if (tab === 'reviews') {
+      loadOwnerReviews();
     }
-  }, [tab, loadBookings, loadMaintenance]);
+  }, [tab, loadBookings, loadMaintenance, loadOwnerReviews]);
 
   const handleSelectTab = (next: OwnerPortalTab) => {
     setTab(next);
@@ -330,6 +355,33 @@ export function OwnerPortalView({
     }
   };
 
+  const handleSaveOwnerResponse = async (reviewId: number) => {
+    const trimmed = responseDraft.trim();
+    if (!trimmed) {
+      pushToast('Please enter a response before saving.', 'error');
+      return;
+    }
+    setSavingResponse(true);
+    try {
+      const res = await HallEaseAPI.ownerRespondReview(reviewId, trimmed);
+      setOwnerReviewsData((prev) =>
+        prev
+          ? {
+              ...prev,
+              reviews: prev.reviews.map((r) => (r.id === reviewId ? res.review : r)),
+            }
+          : prev
+      );
+      setRespondingId(null);
+      setResponseDraft('');
+      pushToast('Official hall response saved.', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed to save response.', 'error');
+    } finally {
+      setSavingResponse(false);
+    }
+  };
+
   const hallCode = hall?.hall_code || owner.hall_code;
   const hallName = hall?.name || owner.hall_name;
   const hallLocation = hall?.location || owner.hall_location;
@@ -337,6 +389,7 @@ export function OwnerPortalView({
   const navItems: Array<{ id: OwnerPortalTab; label: string; icon: typeof LayoutGrid }> = [
     { id: 'overview', label: 'Overview', icon: LayoutGrid },
     { id: 'bookings', label: 'Hall Bookings', icon: CalendarCheck },
+    { id: 'reviews', label: 'Ratings & Reviews', icon: Star },
     { id: 'hall', label: 'Manage My Hall', icon: Building2 },
     { id: 'availability', label: 'Availability & Maintenance', icon: Wrench },
   ];
@@ -597,13 +650,26 @@ export function OwnerPortalView({
                 </div>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <div className="text-xs font-medium text-slate-500">Hall Status &amp; Capacity</div>
-                <div className="mt-1.5 flex items-center gap-2">
-                  <StatusLabel status={hall?.status || 'Available'} />
+                <div className="text-xs font-medium text-slate-500">Customer Rating</div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {(hall?.review_count ?? 0) > 0 ? (
+                    <>
+                      <StarDisplay rating={hall?.avg_rating ?? 0} size="sm" showValue />
+                      <span className="text-[11px] text-slate-500 tabular">
+                        ({hall?.review_count})
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-xs font-medium text-slate-500">No reviews yet</span>
+                  )}
                 </div>
-                <div className="mt-1.5 text-[11px] text-slate-500 tabular">
-                  {hall?.capacity ?? 0} seats · {formatINR(hall?.price_per_hour ?? 0)}/hr
-                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('reviews')}
+                  className="mt-1.5 text-[11px] font-semibold text-amber-800 hover:underline cursor-pointer"
+                >
+                  Open Ratings &amp; Reviews
+                </button>
               </div>
             </div>
 
@@ -1132,6 +1198,198 @@ export function OwnerPortalView({
               </div>
               {photos.length === 0 && (
                 <p className="text-xs text-slate-500">No photos uploaded yet for {hallCode}.</p>
+              )}
+            </section>
+          </div>
+        ) : tab === 'reviews' ? (
+          <div className="flex flex-col gap-6">
+            <section className="bg-white border border-slate-200 rounded-xl p-6">
+              <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-slate-200">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    {hallName} ({hallCode}) — Ratings &amp; Reviews
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Verified feedback from customers who completed events at your assigned hall only.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadOwnerReviews}
+                  className="min-h-[36px] px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                >
+                  Refresh Reviews
+                </button>
+              </div>
+
+              <div className="mt-5 grid grid-cols-1 md:grid-cols-[240px_1fr] gap-6 items-center">
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 text-center">
+                  <div className="text-3xl font-bold text-slate-900 tabular">
+                    {ownerReviewsData && ownerReviewsData.review_count > 0
+                      ? ownerReviewsData.avg_rating.toFixed(1)
+                      : '—'}
+                    <span className="text-base font-medium text-slate-400"> / 5</span>
+                  </div>
+                  <div className="mt-2 flex justify-center">
+                    <StarDisplay rating={ownerReviewsData?.avg_rating ?? 0} size="md" />
+                  </div>
+                  <div className="mt-2 text-xs text-slate-600 tabular">
+                    Based on {ownerReviewsData?.review_count ?? 0}{' '}
+                    {(ownerReviewsData?.review_count ?? 0) === 1 ? 'review' : 'reviews'}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-xs font-semibold text-slate-700 mb-2.5">
+                    Rating Distribution
+                  </div>
+                  <RatingDistributionBars
+                    distribution={
+                      ownerReviewsData?.distribution ?? { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
+                    }
+                    total={ownerReviewsData?.review_count ?? 0}
+                  />
+                </div>
+              </div>
+            </section>
+
+            <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200">
+                <h3 className="text-base font-bold text-slate-900">
+                  Recent Customer Reviews ({ownerReviewsData?.reviews.length ?? 0})
+                </h3>
+              </div>
+
+              {loadingReviews ? (
+                <div className="p-8 text-center text-sm text-slate-500">
+                  Loading reviews for {hallCode}...
+                </div>
+              ) : !ownerReviewsData || ownerReviewsData.reviews.length === 0 ? (
+                <div className="p-10 text-center text-sm text-slate-500">
+                  No verified customer reviews have been submitted for <strong>{hallCode}</strong> yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200">
+                  {ownerReviewsData.reviews.map((rev) => {
+                    const isEditing = respondingId === rev.id;
+                    return (
+                      <article key={rev.id} className="p-6 flex flex-col gap-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-sm text-slate-900">
+                                {rev.user_name || 'Verified Customer'}
+                              </span>
+                              <span className="text-[11px] font-medium text-teal-800 bg-teal-50 px-2 py-0.5 rounded">
+                                Verified Booking · {rev.booking_code}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                              <StarDisplay rating={rev.rating} size="sm" />
+                              <span className="font-semibold text-slate-800 tabular">
+                                {rev.rating} / 5
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{formatReviewDate(rev.created_at)}</span>
+                              {rev.booking_date && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>Event: {rev.booking_date}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {!isEditing && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRespondingId(rev.id);
+                                setResponseDraft(rev.owner_response || '');
+                              }}
+                              className="min-h-[34px] px-3 py-1.5 rounded-md border border-slate-300 bg-white text-slate-800 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />
+                              <span>{rev.owner_response ? 'Edit Response' : 'Post Response'}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {rev.comment ? (
+                          <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
+                            {rev.comment}
+                          </p>
+                        ) : (
+                          <p className="text-xs italic text-slate-400">
+                            Customer provided a star rating without a written comment.
+                          </p>
+                        )}
+
+                        {isEditing ? (
+                          <div className="mt-1 p-4 rounded-lg bg-amber-50/50 border border-amber-200 flex flex-col gap-2.5">
+                            <label
+                              htmlFor={`ow-resp-${rev.id}`}
+                              className="text-xs font-semibold text-amber-900"
+                            >
+                              Official Response from {hallName} ({hallCode})
+                            </label>
+                            <textarea
+                              id={`ow-resp-${rev.id}`}
+                              rows={3}
+                              maxLength={1000}
+                              value={responseDraft}
+                              onChange={(e) => setResponseDraft(e.target.value)}
+                              placeholder="Thank the customer or address their feedback professionally..."
+                              className="w-full px-3 py-2 border border-amber-300 rounded-md text-xs bg-white text-slate-900 focus:outline-none focus:border-amber-600"
+                            />
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-500 tabular">
+                                {responseDraft.length} / 1000
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={savingResponse}
+                                  onClick={() => {
+                                    setRespondingId(null);
+                                    setResponseDraft('');
+                                  }}
+                                  className="min-h-[34px] px-3 py-1 rounded border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingResponse || !responseDraft.trim()}
+                                  onClick={() => handleSaveOwnerResponse(rev.id)}
+                                  className="min-h-[34px] px-4 py-1 rounded bg-amber-700 text-white text-xs font-semibold hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {savingResponse ? 'Saving...' : 'Save Response'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ) : rev.owner_response ? (
+                          <div className="mt-1 p-3.5 rounded-lg bg-amber-50/70 border border-amber-200/80">
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="text-xs font-semibold text-amber-900">
+                                Official Response from Hall Management
+                              </span>
+                              {rev.owner_responded_at && (
+                                <span className="text-[11px] text-slate-500">
+                                  {formatReviewDate(rev.owner_responded_at)}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
+                              {rev.owner_response}
+                            </p>
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
               )}
             </section>
           </div>

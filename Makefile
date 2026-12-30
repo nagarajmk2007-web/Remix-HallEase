@@ -11,7 +11,8 @@ APP_SRCS := backend/src/security.c \
             backend/src/bookings.c \
             backend/src/maintenance.c \
             backend/src/admin.c \
-            backend/src/owners.c
+            backend/src/owners.c \
+            backend/src/reviews.c
 
 APP_OBJS := $(patsubst backend/src/%.c,build/%.o,$(APP_SRCS))
 MAIN_OBJ := build/main.o

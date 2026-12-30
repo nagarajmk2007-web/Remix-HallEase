@@ -17,7 +17,9 @@
     "COALESCE(NULLIF((SELECT p.file_path FROM HallPhotos p WHERE p.hall_id = h.id ORDER BY p.is_cover DESC, p.sort_order ASC, p.id ASC LIMIT 1), ''), h.image_url) AS image_url, " \
     "h.contact_name, h.contact_phone, h.contact_email, " \
     "h.status, h.created_at, " \
-    "(SELECT COUNT(*) FROM HallPhotos p WHERE p.hall_id = h.id) AS photo_count"
+    "(SELECT COUNT(*) FROM HallPhotos p WHERE p.hall_id = h.id) AS photo_count, " \
+    "COALESCE((SELECT AVG(CAST(r.rating AS REAL)) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible'), 0.0) AS avg_rating, " \
+    "(SELECT COUNT(*) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible') AS review_count"
 
 static void populate_hall_from_stmt(sqlite3_stmt *stmt, HeHall *h) {
     memset(h, 0, sizeof(*h));
@@ -48,6 +50,8 @@ static void populate_hall_from_stmt(sqlite3_stmt *stmt, HeHall *h) {
     he_strlcpy(h->status, (const char *)sqlite3_column_text(stmt, 21), sizeof(h->status));
     he_strlcpy(h->created_at, (const char *)sqlite3_column_text(stmt, 22), sizeof(h->created_at));
     h->photo_count = sqlite3_column_int(stmt, 23);
+    h->avg_rating = sqlite3_column_double(stmt, 24);
+    h->review_count = sqlite3_column_int(stmt, 25);
 
     if (h->price_per_day <= 0 && h->price_per_hour > 0) {
         h->price_per_day = h->price_per_hour * 8.0;
@@ -93,7 +97,9 @@ void he_hall_to_json(const HeHall *h, HeStrBuf *sb) {
     he_strbuf_append(sb, ",\"contact_email\":"); he_strbuf_append_json_str(sb, h->contact_email);
     he_strbuf_append(sb, ",\"status\":"); he_strbuf_append_json_str(sb, h->status);
     he_strbuf_append(sb, ",\"created_at\":"); he_strbuf_append_json_str(sb, h->created_at);
-    he_strbuf_appendf(sb, ",\"photo_count\":%d", h->photo_count);
+    he_strbuf_appendf(sb, ",\"photo_count\":%d,", h->photo_count);
+    he_strbuf_appendf(sb, "\"avg_rating\":%.2f,", h->avg_rating);
+    he_strbuf_appendf(sb, "\"review_count\":%d", h->review_count);
     he_strbuf_append(sb, "}");
 }
 
@@ -352,6 +358,20 @@ static const char *resolve_sort_order_clause(const char *sort_key, bool *valid_o
     if (strcmp(sort_key, "location_asc") == 0) {
         return "ORDER BY LOWER(COALESCE(NULLIF(h.city, ''), NULLIF(h.village_or_town, ''), h.district, h.location)) ASC, LOWER(h.name) ASC";
     }
+    if (strcmp(sort_key, "rating_desc") == 0) {
+        return "ORDER BY (SELECT COUNT(*) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible') > 0 DESC, "
+               "COALESCE((SELECT AVG(CAST(r.rating AS REAL)) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible'), 0.0) DESC, "
+               "(SELECT COUNT(*) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible') DESC, h.id ASC";
+    }
+    if (strcmp(sort_key, "rating_asc") == 0) {
+        return "ORDER BY (SELECT COUNT(*) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible') > 0 DESC, "
+               "COALESCE((SELECT AVG(CAST(r.rating AS REAL)) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible'), 0.0) ASC, "
+               "(SELECT COUNT(*) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible') DESC, h.id ASC";
+    }
+    if (strcmp(sort_key, "reviews_desc") == 0) {
+        return "ORDER BY (SELECT COUNT(*) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible') DESC, "
+               "COALESCE((SELECT AVG(CAST(r.rating AS REAL)) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible'), 0.0) DESC, h.id ASC";
+    }
     if (valid_out) *valid_out = false;
     return "ORDER BY h.id ASC";
 }
@@ -439,6 +459,10 @@ int he_halls_search_json(sqlite3 *db, const HeHallSearchParams *params,
     if (params->min_price < 0 || params->max_price < 0 ||
         (params->max_price > 0 && params->min_price > params->max_price)) {
         he_strlcpy(err_msg, "Price range is invalid: minimum price cannot exceed maximum price.", err_size);
+        return 400;
+    }
+    if (params->min_rating < 0.0 || params->min_rating > 5.0) {
+        he_strlcpy(err_msg, "Minimum rating must be between 0 and 5.", err_size);
         return 400;
     }
     if (params->min_capacity < 0 || params->max_capacity < 0 ||
@@ -576,6 +600,17 @@ int he_halls_search_json(sqlite3 *db, const HeHallSearchParams *params,
         if (p > 0) he_strbuf_appendf(&where, " AND %s <= ?%d", price_expr, p);
     }
 
+    /* 3b. Minimum average rating filter (live from visible reviews) */
+    if (params->min_rating > 0.0) {
+        int p = bind_add_double(&binds, params->min_rating);
+        if (p > 0) {
+            he_strbuf_appendf(&where,
+                " AND (SELECT COUNT(*) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible') > 0"
+                " AND (SELECT AVG(CAST(r.rating AS REAL)) FROM HallReviews r WHERE r.hall_id = h.id AND r.status = 'Visible') >= ?%d",
+                p);
+        }
+    }
+
     /* 4. Seating capacity & category filters */
     if (params->min_capacity > 0) {
         int p = bind_add_int(&binds, params->min_capacity);
@@ -705,7 +740,7 @@ int he_halls_search_json(sqlite3 *db, const HeHallSearchParams *params,
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         HeHall h;
         populate_hall_from_stmt(stmt, &h);
-        int in_maint = sqlite3_column_int(stmt, 24);
+        int in_maint = sqlite3_column_int(stmt, 26);
 
         bool is_avail = (strcmp(h.status, "Available") == 0) && (in_maint == 0);
         const char *avail_label = is_avail ? "Available" : (in_maint ? "Maintenance" : h.status);
@@ -740,6 +775,8 @@ int he_halls_search_json(sqlite3 *db, const HeHallSearchParams *params,
         he_strbuf_append(json_out, ",\"status\":"); he_strbuf_append_json_str(json_out, h.status);
         he_strbuf_append(json_out, ",\"created_at\":"); he_strbuf_append_json_str(json_out, h.created_at);
         he_strbuf_appendf(json_out, ",\"photo_count\":%d,", h.photo_count);
+        he_strbuf_appendf(json_out, "\"avg_rating\":%.2f,", h.avg_rating);
+        he_strbuf_appendf(json_out, "\"review_count\":%d,", h.review_count);
         he_strbuf_appendf(json_out, "\"is_available\":%s,", is_avail ? "true" : "false");
         he_strbuf_append(json_out, "\"availability_status\":"); he_strbuf_append_json_str(json_out, avail_label);
         he_strbuf_append(json_out, "}");

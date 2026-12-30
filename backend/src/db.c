@@ -225,6 +225,26 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
         "  FOREIGN KEY(active_hall_id) REFERENCES Halls(id) ON DELETE CASCADE"
         ");";
 
+    /* 8. Hall Reviews & Ratings Table (DB-enforced 1 review per booking, 1..5 stars) */
+    const char *sql_hall_reviews =
+        "CREATE TABLE IF NOT EXISTS HallReviews ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  booking_id INTEGER NOT NULL UNIQUE,"
+        "  hall_id INTEGER NOT NULL,"
+        "  user_id INTEGER NOT NULL,"
+        "  rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),"
+        "  comment TEXT NOT NULL DEFAULT '',"
+        "  status TEXT NOT NULL DEFAULT 'Visible' CHECK(status IN ('Visible', 'Hidden', 'Removed')),"
+        "  moderation_reason TEXT NOT NULL DEFAULT '',"
+        "  owner_response TEXT NOT NULL DEFAULT '',"
+        "  owner_responded_at TEXT NOT NULL DEFAULT '',"
+        "  created_at TEXT NOT NULL DEFAULT (datetime('now')),"
+        "  updated_at TEXT NOT NULL DEFAULT (datetime('now')),"
+        "  FOREIGN KEY(booking_id) REFERENCES Bookings(id) ON DELETE CASCADE,"
+        "  FOREIGN KEY(hall_id) REFERENCES Halls(id) ON DELETE CASCADE,"
+        "  FOREIGN KEY(user_id) REFERENCES Users(id) ON DELETE CASCADE"
+        ");";
+
     const char *sql_indexes =
         "CREATE INDEX IF NOT EXISTS idx_bookings_hall_date ON Bookings(hall_id, booking_date);"
         "CREATE INDEX IF NOT EXISTS idx_bookings_hall_date_status ON Bookings(hall_id, booking_date, status);"
@@ -240,7 +260,10 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
         "CREATE INDEX IF NOT EXISTS idx_halls_location_fields ON Halls(state, district, city, village_or_town, pin_code);"
         "CREATE INDEX IF NOT EXISTS idx_halls_price_cap ON Halls(price_per_day, price_per_hour, capacity);"
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_hall_owner_halls_hall ON HallOwnerHalls(hall_id);"
-        "CREATE INDEX IF NOT EXISTS idx_owner_sessions_owner ON OwnerSessions(owner_id);";
+        "CREATE INDEX IF NOT EXISTS idx_owner_sessions_owner ON OwnerSessions(owner_id);"
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_hall_reviews_booking ON HallReviews(booking_id);"
+        "CREATE INDEX IF NOT EXISTS idx_hall_reviews_hall_status ON HallReviews(hall_id, status, created_at);"
+        "CREATE INDEX IF NOT EXISTS idx_hall_reviews_user ON HallReviews(user_id);";
 
     if (!exec_sql(db, sql_users) ||
         !exec_sql(db, sql_halls) ||
@@ -252,7 +275,8 @@ bool he_db_init(sqlite3 **db_out, const char *db_path) {
         !exec_sql(db, sql_sessions) ||
         !exec_sql(db, sql_hall_owners) ||
         !exec_sql(db, sql_hall_owner_halls) ||
-        !exec_sql(db, sql_owner_sessions)) {
+        !exec_sql(db, sql_owner_sessions) ||
+        !exec_sql(db, sql_hall_reviews)) {
         sqlite3_close(db);
         return false;
     }

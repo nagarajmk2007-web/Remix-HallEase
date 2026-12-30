@@ -85,6 +85,9 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedRo
   if (path === '/owner/bookings') {
     return { view: 'owner-dashboard', ownerTab: 'bookings' };
   }
+  if (path === '/owner/reviews') {
+    return { view: 'owner-dashboard', ownerTab: 'reviews' };
+  }
   if (path === '/owner/hall' || path === '/owner/photos') {
     return { view: 'owner-dashboard', ownerTab: 'hall' };
   }
@@ -112,6 +115,9 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedRo
   }
   if (path === '/admin/owners') {
     return { view: 'admin-owners' };
+  }
+  if (path === '/admin/reviews') {
+    return { view: 'admin-reviews' };
   }
   if (path === '/admin/bookings') {
     return { view: 'admin-bookings' };
@@ -176,6 +182,7 @@ export function buildUrlForView(
     case 'owner-dashboard': {
       const tab = opts?.ownerTab;
       if (tab === 'bookings') return '/owner/bookings';
+      if (tab === 'reviews') return '/owner/reviews';
       if (tab === 'hall') return '/owner/hall';
       if (tab === 'availability') return '/owner/availability';
       return '/owner';
@@ -190,6 +197,8 @@ export function buildUrlForView(
       return '/admin/halls';
     case 'admin-owners':
       return '/admin/owners';
+    case 'admin-reviews':
+      return '/admin/reviews';
     case 'admin-bookings':
       return '/admin/bookings';
     case 'admin-maintenance':

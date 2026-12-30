@@ -1,15 +1,19 @@
 import type {
   AdminHallOwnerRow,
   AdminProfile,
+  AdminReviewsResponse,
   AvailabilityQuote,
   Booking,
   CalendarData,
   DashboardStats,
+  EligibleReviewBooking,
   EmergencySettings,
   Hall,
   HallFilterOptions,
   HallOwner,
   HallPhoto,
+  HallReview,
+  HallReviewsResponse,
   HallSearchParams,
   HallSearchResponse,
   HallSuggestion,
@@ -17,6 +21,7 @@ import type {
   MaintenanceStatus,
   OwnerDashboardStats,
   PaymentStatus,
+  ReviewStatus,
   User,
 } from './types';
 
@@ -130,6 +135,7 @@ export const HallEaseAPI = {
         pin_code: params.pin_code,
         min_price: params.min_price,
         max_price: params.max_price,
+        min_rating: params.min_rating,
         min_capacity: params.min_capacity,
         max_capacity: params.max_capacity,
         capacity_category: params.capacity_category,
@@ -339,5 +345,50 @@ export const HallEaseAPI = {
       'POST',
       `/api/owner/maintenance/${encodeURIComponent(id)}/status`,
       { status }
+    ),
+
+  /* Hall Ratings & Reviews APIs */
+  getHallReviews: (hallId: number) =>
+    request<HallReviewsResponse>('GET', `/api/halls/${encodeURIComponent(hallId)}/reviews`),
+  getMyReviews: () =>
+    request<{ reviews: HallReview[]; eligible_bookings: EligibleReviewBooking[] }>(
+      'GET',
+      '/api/reviews/my'
+    ),
+  createReview: (payload: { booking_id: number; rating: number; comment: string }) =>
+    request<{ review: HallReview; avg_rating: number; review_count: number }>(
+      'POST',
+      '/api/reviews',
+      payload
+    ),
+  updateReview: (reviewId: number, payload: { rating: number; comment: string }) =>
+    request<{ review: HallReview; avg_rating: number; review_count: number }>(
+      'PUT',
+      `/api/reviews/${encodeURIComponent(reviewId)}`,
+      payload
+    ),
+  deleteReview: (reviewId: number) =>
+    request<{ ok: boolean; avg_rating: number; review_count: number }>(
+      'DELETE',
+      `/api/reviews/${encodeURIComponent(reviewId)}`
+    ),
+  ownerReviews: () => request<HallReviewsResponse>('GET', '/api/owner/reviews'),
+  ownerRespondReview: (reviewId: number, response: string) =>
+    request<{ review: HallReview }>(
+      'POST',
+      `/api/owner/reviews/${encodeURIComponent(reviewId)}/response`,
+      { response }
+    ),
+  adminReviews: (filters?: {
+    hall_code?: string;
+    hall_id?: number;
+    status?: ReviewStatus | '';
+    q?: string;
+  }) => request<AdminReviewsResponse>('GET', `/api/admin/reviews${buildQuery(filters)}`),
+  adminModerateReview: (reviewId: number, payload: { status: ReviewStatus; reason: string }) =>
+    request<{ review: HallReview }>(
+      'POST',
+      `/api/admin/reviews/${encodeURIComponent(reviewId)}/moderate`,
+      payload
     ),
 };

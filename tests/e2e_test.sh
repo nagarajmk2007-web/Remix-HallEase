@@ -410,6 +410,127 @@ curl -fsS -H "Authorization: Bearer $OW1_TOK" -o /dev/null -w "%{http_code}\n" "
 curl -fsS -H "Authorization: Bearer $OW1_TOK" -X POST "$BASE/api/auth/logout" -d '{}' | grep -q '"ok":true'
 [ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW1_TOK" "$BASE/api/owner/dashboard")" = "401" ]
 
+echo "[E2E 12/12] Hall Rating & Review System + Restart Persistence..."
+# SPA routes return 200
+for ROUTE in "/owner/reviews" "/admin/reviews"; do
+  RCODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE$ROUTE")
+  [ "$RCODE" = "200" ] || { echo "Expected 200 on $ROUTE, got $RCODE"; exit 1; }
+done
+
+# Unauthenticated blocked from private review APIs
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/reviews/my")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/owner/reviews")" = "401" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/admin/reviews")" = "401" ]
+
+# Re-login Owner 1 for review isolation/response tests
+OW1_RES=$(curl -fsS -X POST "$BASE/api/auth/owner/login" \
+  -H "Content-Type: application/json" \
+  -d '{"hall_code":"HALL001","password":"OwnerOne#2026"}')
+OW1_TOK=$(printf '%s' "$OW1_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+
+# Seed a completed past Approved booking for customer (id=2) on HALL001 and a past booking on HALL002
+python3 - <<'PY'
+import sqlite3
+conn = sqlite3.connect('build/e2e_hallease.db')
+cur = conn.cursor()
+cur.execute("SELECT id FROM Users WHERE email='jordan@community.org'")
+uid = cur.fetchone()[0]
+cur.execute("""
+  INSERT INTO Bookings (booking_code, hall_id, user_id, event_title, event_type, attendees,
+                        booking_date, start_time, end_time, base_price, emergency_charge, total_price, status)
+  VALUES ('HE-E2E-PAST1', 1, ?, 'Completed Anniversary', 'Reception', 90, '2026-10-10', '10:00', '13:00', 3600, 0, 3600, 'Approved')
+""", (uid,))
+cur.execute("""
+  INSERT INTO Bookings (booking_code, hall_id, user_id, event_title, event_type, attendees,
+                        booking_date, start_time, end_time, base_price, emergency_charge, total_price, status)
+  VALUES ('HE-E2E-PAST2', 2, ?, 'Completed Townhall', 'Meeting', 40, '2026-10-11', '10:00', '12:00', 1200, 0, 1200, 'Approved')
+""", (uid,))
+conn.commit()
+conn.close()
+PY
+PAST1_ID=$(python3 -c "import sqlite3;c=sqlite3.connect('build/e2e_hallease.db');print(c.execute(\"SELECT id FROM Bookings WHERE booking_code='HE-E2E-PAST1'\").fetchone()[0])")
+PAST2_ID=$(python3 -c "import sqlite3;c=sqlite3.connect('build/e2e_hallease.db');print(c.execute(\"SELECT id FROM Bookings WHERE booking_code='HE-E2E-PAST2'\").fetchone()[0])")
+
+# Register second customer for unauthorized edit/delete check
+CUST2_RES=$(curl -fsS -X POST "$BASE/api/auth/register" \
+  -H "Content-Type: application/json" \
+  -d '{"full_name":"Meera Iyer","email":"meera.e2e@example.org","phone":"+91-98450-44444","password":"UserTwo#2026"}')
+CUST2_TOK=$(printf '%s' "$CUST2_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+
+# Future booking (OW_B1_ID) cannot be reviewed (400)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/reviews" -H "Authorization: Bearer $USR_TOK" -H "Content-Type: application/json" -d "{\"booking_id\":$OW_B1_ID,\"rating\":5,\"comment\":\"Too early\"}")" = "400" ]
+
+# Admin cannot submit fake customer review (403)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/reviews" -H "Authorization: Bearer $ADM_TOK" -H "Content-Type: application/json" -d "{\"booking_id\":$PAST1_ID,\"rating\":5,\"comment\":\"Fake\"}")" = "403" ]
+
+# Owner token cannot submit customer review (401)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/reviews" -H "Authorization: Bearer $OW1_TOK" -H "Content-Type: application/json" -d "{\"booking_id\":$PAST1_ID,\"rating\":5,\"comment\":\"Owner fake\"}")" = "401" ]
+
+# Eligible customer submits 5-star review for HALL001 and 2-star review for HALL002
+REV1_RES=$(curl -fsS -X POST "$BASE/api/reviews" \
+  -H "Authorization: Bearer $USR_TOK" \
+  -H "Content-Type: application/json" \
+  -d "{\"booking_id\":$PAST1_ID,\"rating\":5,\"comment\":\"Wonderful acoustics and spacious hall.\"}")
+REV1_ID=$(printf '%s' "$REV1_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['review']['id'])")
+printf '%s' "$REV1_RES" | grep -q '"avg_rating":5'
+
+REV2_RES=$(curl -fsS -X POST "$BASE/api/reviews" \
+  -H "Authorization: Bearer $USR_TOK" \
+  -H "Content-Type: application/json" \
+  -d "{\"booking_id\":$PAST2_ID,\"rating\":2,\"comment\":\"AC needed service.\"}")
+REV2_ID=$(printf '%s' "$REV2_RES" | python3 -c "import sys,json;print(json.load(sys.stdin)['review']['id'])")
+
+# Duplicate review rejected (409)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/reviews" -H "Authorization: Bearer $USR_TOK" -H "Content-Type: application/json" -d "{\"booking_id\":$PAST1_ID,\"rating\":4,\"comment\":\"Dup\"}")" = "409" ]
+
+# Unauthorized customer cannot edit or delete review (403)
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X PUT "$BASE/api/reviews/$REV1_ID" -H "Authorization: Bearer $CUST2_TOK" -H "Content-Type: application/json" -d '{"rating":1,"comment":"Tamper"}')" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X DELETE "$BASE/api/reviews/$REV1_ID" -H "Authorization: Bearer $CUST2_TOK")" = "403" ]
+
+# Hall details rating endpoint returns live average & review count
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/1/reviews" | grep -q '"avg_rating":5'
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/1/reviews" | grep -q '"review_count":1'
+
+# Search min_rating=4 and sort=rating_desc return HALL001 and exclude HALL002
+SR_RES=$(curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/search?min_rating=4&sort=rating_desc")
+printf '%s' "$SR_RES" | grep -q '"HALL001"'
+if printf '%s' "$SR_RES" | grep -q '"HALL002"'; then
+  echo "FAIL: min_rating=4 should exclude HALL002 (2.0 rating)"
+  exit 1
+fi
+
+# Owner 1 sees ONLY HALL001 review; cannot respond to HALL002 review (403); can respond to HALL001 review
+OW1_REV=$(curl -fsS -H "Authorization: Bearer $OW1_TOK" "$BASE/api/owner/reviews")
+printf '%s' "$OW1_REV" | grep -q 'Wonderful acoustics'
+if printf '%s' "$OW1_REV" | grep -q 'AC needed service'; then
+  echo "SECURITY FAIL: Owner 1 received HALL002 review!"
+  exit 1
+fi
+[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $OW1_TOK" "$BASE/api/owner/reviews?hall_id=2")" = "403" ]
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/owner/reviews/$REV2_ID/response" -H "Authorization: Bearer $OW1_TOK" -H "Content-Type: application/json" -d '{"response":"Cross hall"}')" = "403" ]
+curl -fsS -X POST "$BASE/api/owner/reviews/$REV1_ID/response" \
+  -H "Authorization: Bearer $OW1_TOK" \
+  -H "Content-Type: application/json" \
+  -d '{"response":"Thank you for hosting your anniversary with us!"}' | grep -q 'Thank you for hosting your anniversary with us!'
+
+# Admin views all reviews, fails hide without reason (400), succeeds with reason (200)
+curl -fsS -H "Authorization: Bearer $ADM_TOK" "$BASE/api/admin/reviews" | grep -q 'Wonderful acoustics'
+[ "$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/admin/reviews/$REV2_ID/moderate" -H "Authorization: Bearer $ADM_TOK" -H "Content-Type: application/json" -d '{"status":"Hidden","reason":""}')" = "400" ]
+curl -fsS -X POST "$BASE/api/admin/reviews/$REV2_ID/moderate" \
+  -H "Authorization: Bearer $ADM_TOK" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"Hidden","reason":"Maintenance resolved, verifying"}' | grep -q '"status":"Hidden"'
+
+# Restart C backend server against same SQLite DB and verify ratings & owner response persist!
+kill "$SERVER_PID" 2>/dev/null || true
+wait "$SERVER_PID" 2>/dev/null || true
+./build/hallease_server --port "$PORT" --db build/e2e_hallease.db --static dist --uploads build/e2e_uploads >/tmp/hallease_e2e.log 2>&1 &
+SERVER_PID=$!
+sleep 1
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/1/reviews" | grep -q 'Wonderful acoustics'
+curl -fsS -H "Authorization: Bearer $USR_TOK" "$BASE/api/halls/1/reviews" | grep -q 'Thank you for hosting your anniversary with us!'
+curl -fsS -H "Authorization: Bearer $ADM_TOK" "$BASE/api/admin/reviews?status=Hidden" | grep -q 'AC needed service'
+
 # Admin logout revokes admin session cookie & blocks subsequent /api/admin/dashboard access
 curl -fsS -b "$ADMIN_COOKIES" -c "$ADMIN_COOKIES" -X POST "$BASE/api/auth/logout" \
   -H "X-Requested-With: HallEase-SPA" -d '{}' | grep -q '"ok":true'

@@ -51,12 +51,17 @@ export interface Hall {
   status: HallStatus;
   created_at: string;
   photo_count?: number;
+  avg_rating?: number;
+  review_count?: number;
   is_available?: boolean;
   availability_status?: string;
 }
 
 export type HallSortOption =
   | 'default'
+  | 'rating_desc'
+  | 'rating_asc'
+  | 'reviews_desc'
   | 'price_asc'
   | 'price_desc'
   | 'capacity_desc'
@@ -75,6 +80,7 @@ export interface HallSearchParams {
   pin_code: string;
   min_price: string;
   max_price: string;
+  min_rating: string;
   min_capacity: string;
   max_capacity: string;
   capacity_category: CapacityCategory;
@@ -266,7 +272,83 @@ export interface OwnerDashboardStats {
   pending_revenue: number;
 }
 
-export type OwnerPortalTab = 'overview' | 'bookings' | 'hall' | 'availability';
+export type ReviewStatus = 'Visible' | 'Hidden' | 'Removed';
+
+export interface RatingDistribution {
+  '5': number;
+  '4': number;
+  '3': number;
+  '2': number;
+  '1': number;
+}
+
+export interface HallReview {
+  id: number;
+  booking_id: number;
+  booking_code: string;
+  hall_id: number;
+  hall_code: string;
+  hall_name: string;
+  user_id: number;
+  user_name: string;
+  event_title: string;
+  booking_date: string;
+  rating: number;
+  comment: string;
+  status: ReviewStatus;
+  moderation_reason?: string;
+  owner_response: string;
+  owner_responded_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HallReviewsResponse {
+  hall_id: number;
+  hall_code: string;
+  hall_name: string;
+  avg_rating: number;
+  review_count: number;
+  distribution: RatingDistribution;
+  reviews: HallReview[];
+}
+
+export interface EligibleReviewBooking {
+  booking_id: number;
+  booking_code: string;
+  hall_id: number;
+  hall_code: string;
+  hall_name: string;
+  event_title: string;
+  booking_date: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+  has_review: boolean;
+  review_id: number;
+}
+
+export interface AdminHallReviewSummary {
+  hall_id: number;
+  hall_code: string;
+  hall_name: string;
+  hall_location: string;
+  avg_rating: number;
+  visible_count: number;
+  hidden_count: number;
+  removed_count: number;
+}
+
+export interface AdminReviewsResponse {
+  overall_avg_rating: number;
+  total_visible_reviews: number;
+  total_hidden_reviews: number;
+  total_removed_reviews: number;
+  hall_summaries: AdminHallReviewSummary[];
+  reviews: HallReview[];
+}
+
+export type OwnerPortalTab = 'overview' | 'bookings' | 'reviews' | 'hall' | 'availability';
 
 export type AppView =
   | 'auth-home'
@@ -283,6 +365,7 @@ export type AppView =
   | 'admin-bookings'
   | 'admin-halls'
   | 'admin-owners'
+  | 'admin-reviews'
   | 'admin-maintenance'
   | 'admin-users';
 

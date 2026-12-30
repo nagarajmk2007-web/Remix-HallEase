@@ -7,6 +7,7 @@
 #include "maintenance.h"
 #include "admin.h"
 #include "owners.h"
+#include "reviews.h"
 #include "mongoose.h"
 
 #include <ctype.h>
@@ -731,6 +732,7 @@ static void handle_api(struct mg_connection *c, struct mg_http_message *hm, HeSe
         char err[256] = {0};
         if (!parse_optional_nonneg_double_param(hm->query, "min_price", 0.0, &sp.min_price, "Minimum price", err, sizeof(err)) ||
             !parse_optional_nonneg_double_param(hm->query, "max_price", 0.0, &sp.max_price, "Maximum price", err, sizeof(err)) ||
+            !parse_optional_nonneg_double_param(hm->query, "min_rating", 0.0, &sp.min_rating, "Minimum rating", err, sizeof(err)) ||
             !parse_optional_nonneg_int_param(hm->query, "min_capacity", 0, &sp.min_capacity, "Minimum capacity", err, sizeof(err)) ||
             !parse_optional_nonneg_int_param(hm->query, "max_capacity", 0, &sp.max_capacity, "Maximum capacity", err, sizeof(err)) ||
             !parse_optional_nonneg_int_param(hm->query, "page", 1, &sp.page, "Page number", err, sizeof(err)) ||
@@ -2051,6 +2053,241 @@ static void handle_api(struct mg_connection *c, struct mg_http_message *hm, HeSe
             he_strbuf_free(&sb);
             return;
         }
+    }
+
+    /* ================= Hall Ratings & Reviews APIs ================= */
+
+    /* GET /api/halls/:id/reviews (Authenticated customer/admin — visible reviews + summary) */
+    if (mg_match(hm->uri, mg_str("/api/halls/*/reviews"), caps) && method_is(hm, "GET")) {
+        HeUser u;
+        if (!require_auth(c, hm, db, &u, false)) return;
+        int hall_id = parse_positive_int(caps[0]);
+        if (hall_id <= 0) { send_error(c, 400, "Invalid hall ID."); return; }
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 4096);
+        char err[256] = {0};
+        int code = he_reviews_list_hall_json(db, hall_id, &sb, err, sizeof(err));
+        if (code != 200) {
+            he_strbuf_free(&sb);
+            send_error(c, code, err);
+            return;
+        }
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* GET /api/reviews/my (Customer's own reviews + completed eligible bookings) */
+    if (mg_match(hm->uri, mg_str("/api/reviews/my"), NULL) && method_is(hm, "GET")) {
+        HeUser u;
+        if (!require_auth(c, hm, db, &u, false)) return;
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 4096);
+        if (!he_reviews_list_customer_json(db, u.id, time(NULL), &sb)) {
+            he_strbuf_free(&sb);
+            send_error(c, 500, "Failed to load your reviews.");
+            return;
+        }
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* POST /api/reviews (Customer submits rating/review for their own completed booking) */
+    if (mg_match(hm->uri, mg_str("/api/reviews"), NULL) && method_is(hm, "POST")) {
+        HeUser u;
+        if (!require_auth(c, hm, db, &u, false)) return;
+
+        long booking_id = mg_json_get_long(hm->body, "$.booking_id", 0);
+        long rating = mg_json_get_long(hm->body, "$.rating", 0);
+        double rating_dbl = 0.0;
+        if (mg_json_get_num(hm->body, "$.rating", &rating_dbl)) {
+            if (fabs(rating_dbl - floor(rating_dbl)) > 1e-9) {
+                send_error(c, 400, "Star rating must be a whole number between 1 and 5.");
+                return;
+            }
+            rating = (long)rating_dbl;
+        }
+        char comment[HE_MAX_TEXT] = "";
+        json_copy_str(hm->body, "$.comment", comment, sizeof(comment));
+
+        HeHallReview rout;
+        char err[256] = {0};
+        int code = he_reviews_create(db, u.id, (int)booking_id, (int)rating, comment, &rout, err, sizeof(err));
+        if (code != 201) { send_error(c, code, err); return; }
+
+        HeRatingSummary sum;
+        he_reviews_get_hall_summary(db, rout.hall_id, &sum);
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 2048);
+        he_strbuf_append(&sb, "{\"review\":");
+        he_review_to_json(&rout, false, &sb);
+        he_strbuf_appendf(&sb, ",\"avg_rating\":%.2f,\"review_count\":%d}", sum.avg_rating, sum.review_count);
+        send_json(c, 201, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* PUT /api/reviews/:id (Customer edits own review) */
+    if (mg_match(hm->uri, mg_str("/api/reviews/*"), caps) && method_is(hm, "PUT")) {
+        HeUser u;
+        if (!require_auth(c, hm, db, &u, false)) return;
+        int review_id = parse_positive_int(caps[0]);
+        if (review_id <= 0) { send_error(c, 400, "Invalid review ID."); return; }
+
+        long rating = mg_json_get_long(hm->body, "$.rating", 0);
+        double rating_dbl = 0.0;
+        if (mg_json_get_num(hm->body, "$.rating", &rating_dbl)) {
+            if (fabs(rating_dbl - floor(rating_dbl)) > 1e-9) {
+                send_error(c, 400, "Star rating must be a whole number between 1 and 5.");
+                return;
+            }
+            rating = (long)rating_dbl;
+        }
+        char comment[HE_MAX_TEXT] = "";
+        json_copy_str(hm->body, "$.comment", comment, sizeof(comment));
+
+        HeHallReview rout;
+        char err[256] = {0};
+        int code = he_reviews_update(db, u.id, review_id, (int)rating, comment, &rout, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeRatingSummary sum;
+        he_reviews_get_hall_summary(db, rout.hall_id, &sum);
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 2048);
+        he_strbuf_append(&sb, "{\"review\":");
+        he_review_to_json(&rout, false, &sb);
+        he_strbuf_appendf(&sb, ",\"avg_rating\":%.2f,\"review_count\":%d}", sum.avg_rating, sum.review_count);
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* DELETE /api/reviews/:id (Customer deletes own review) */
+    if (mg_match(hm->uri, mg_str("/api/reviews/*"), caps) && method_is(hm, "DELETE")) {
+        HeUser u;
+        if (!require_auth(c, hm, db, &u, false)) return;
+        int review_id = parse_positive_int(caps[0]);
+        if (review_id <= 0) { send_error(c, 400, "Invalid review ID."); return; }
+
+        int hall_id = 0;
+        char err[256] = {0};
+        int code = he_reviews_delete(db, u.id, review_id, &hall_id, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeRatingSummary sum;
+        memset(&sum, 0, sizeof(sum));
+        if (hall_id > 0) he_reviews_get_hall_summary(db, hall_id, &sum);
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 256);
+        he_strbuf_appendf(&sb, "{\"ok\":true,\"avg_rating\":%.2f,\"review_count\":%d}", sum.avg_rating, sum.review_count);
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* GET /api/owner/reviews (Hall Owner — strictly scoped to OwnerSessions hall_id) */
+    if (mg_match(hm->uri, mg_str("/api/owner/reviews"), NULL) && method_is(hm, "GET")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        if (!reject_mismatched_hall_query(c, hm, &ow)) return;
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 4096);
+        char err[256] = {0};
+        int code = he_reviews_list_owner_json(db, ow.hall_id, &sb, err, sizeof(err));
+        if (code != 200) {
+            he_strbuf_free(&sb);
+            send_error(c, code, err);
+            return;
+        }
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* POST /api/owner/reviews/:id/response (Hall Owner responds to review on own hall only) */
+    if (mg_match(hm->uri, mg_str("/api/owner/reviews/*/response"), caps) && method_is(hm, "POST")) {
+        HeHallOwner ow;
+        if (!require_owner_auth(c, hm, db, &ow)) return;
+        int review_id = parse_positive_int(caps[0]);
+        if (review_id <= 0) { send_error(c, 400, "Invalid review ID."); return; }
+
+        char response_txt[HE_MAX_TEXT] = "";
+        json_copy_str(hm->body, "$.response", response_txt, sizeof(response_txt));
+
+        HeHallReview rout;
+        char err[256] = {0};
+        int code = he_reviews_owner_respond(db, ow.hall_id, review_id, response_txt, &rout, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 2048);
+        he_strbuf_append(&sb, "{\"review\":");
+        he_review_to_json(&rout, false, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* GET /api/admin/reviews (Admin — all halls ratings, filter by hall_code/hall_id/status/q) */
+    if (mg_match(hm->uri, mg_str("/api/admin/reviews"), NULL) && method_is(hm, "GET")) {
+        HeUser u;
+        if (!require_auth(c, hm, db, &u, true)) return;
+
+        char hall_code[32] = "", status_f[24] = "", q[160] = "";
+        mg_http_get_var(&hm->query, "hall_code", hall_code, sizeof(hall_code));
+        mg_http_get_var(&hm->query, "status", status_f, sizeof(status_f));
+        mg_http_get_var(&hm->query, "q", q, sizeof(q));
+        int hall_id = 0;
+        char hid_s[24] = "";
+        if (mg_http_get_var(&hm->query, "hall_id", hid_s, sizeof(hid_s)) > 0) {
+            hall_id = atoi(hid_s);
+        }
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 8192);
+        if (!he_reviews_list_admin_json(db, hall_code, hall_id, status_f, q, &sb)) {
+            he_strbuf_free(&sb);
+            send_error(c, 500, "Failed to load review directory.");
+            return;
+        }
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
+    }
+
+    /* POST /api/admin/reviews/:id/moderate (Admin hides/removes/restores review with reason) */
+    if (mg_match(hm->uri, mg_str("/api/admin/reviews/*/moderate"), caps) && method_is(hm, "POST")) {
+        HeUser u;
+        if (!require_auth(c, hm, db, &u, true)) return;
+        int review_id = parse_positive_int(caps[0]);
+        if (review_id <= 0) { send_error(c, 400, "Invalid review ID."); return; }
+
+        char new_status[24] = "", reason[HE_MAX_STR] = "";
+        json_copy_str(hm->body, "$.status", new_status, sizeof(new_status));
+        json_copy_str(hm->body, "$.reason", reason, sizeof(reason));
+
+        HeHallReview rout;
+        char err[256] = {0};
+        int code = he_reviews_admin_moderate(db, review_id, new_status, reason, &rout, err, sizeof(err));
+        if (code != 200) { send_error(c, code, err); return; }
+
+        HeStrBuf sb;
+        he_strbuf_init(&sb, 2048);
+        he_strbuf_append(&sb, "{\"review\":");
+        he_review_to_json(&rout, true, &sb);
+        he_strbuf_append(&sb, "}");
+        send_json(c, 200, sb.data);
+        he_strbuf_free(&sb);
+        return;
     }
 
     send_error(c, 404, "API endpoint not found.");

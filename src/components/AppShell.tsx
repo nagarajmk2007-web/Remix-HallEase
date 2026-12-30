@@ -7,6 +7,7 @@ import {
   Landmark,
   LayoutGrid,
   Menu,
+  Star,
   UserCircle,
   Users,
   Wrench,
@@ -47,6 +48,7 @@ const ADMIN_NAV: NavItemConfig[] = [
   { id: 'admin-bookings', label: 'Booking Requests', icon: CheckSquare },
   { id: 'admin-halls', label: 'Manage Halls', icon: Landmark },
   { id: 'admin-owners', label: 'Hall Owners', icon: KeyRound },
+  { id: 'admin-reviews', label: 'Ratings & Reviews', icon: Star },
   { id: 'admin-maintenance', label: 'Maintenance', icon: Wrench },
   { id: 'admin-users', label: 'User Directory', icon: Users },
 ];

@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   Snowflake,
   Sparkles,
+  Star,
   UtensilsCrossed,
   Volume2,
   Wifi,
@@ -86,6 +87,7 @@ export function countActiveFilters(p: HallSearchParams): number {
   if (p.facilities.length > 0) count += p.facilities.length;
   if (p.event_date) count++;
   if (p.available_only && !p.event_date) count++;
+  if (p.min_rating) count++;
   return count;
 }
 
@@ -585,6 +587,45 @@ export function SearchFilterBar({
           </label>
         </div>
       </div>
+
+      {/* F. Minimum Rating Filter */}
+      <div className="pt-4 border-t border-slate-200">
+        <div className="text-xs font-semibold text-slate-900 mb-2.5 flex items-center gap-1.5">
+          <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" aria-hidden="true" />
+          <span>Minimum Customer Rating</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {[
+            { value: '', label: 'Any Rating' },
+            { value: '4', label: '4★ & Above' },
+            { value: '3', label: '3★ & Above' },
+            { value: '2', label: '2★ & Above' },
+          ].map((opt) => {
+            const selected = draft.min_rating === opt.value;
+            return (
+              <button
+                key={opt.label}
+                type="button"
+                onClick={() => {
+                  const next = { ...draft, min_rating: opt.value, page: 1 };
+                  setDraft(next);
+                  if (autoApply) onSearch(next);
+                }}
+                className={`min-h-[38px] px-3.5 py-1.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  selected
+                    ? 'bg-amber-50 border-amber-500 text-amber-900 font-semibold'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {opt.value && (
+                  <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" aria-hidden="true" />
+                )}
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 
@@ -924,6 +965,17 @@ export function SearchFilterBar({
             >
               <span>Available only</span>
               <X className="w-3 h-3 text-slate-500" />
+            </button>
+          )}
+          {params.min_rating && (
+            <button
+              type="button"
+              onClick={() => commitSearch({ ...params, min_rating: '' })}
+              className="min-h-[30px] px-2.5 py-1 rounded-md bg-amber-50 border border-amber-400/60 text-amber-900 hover:bg-amber-100 inline-flex items-center gap-1.5 tabular cursor-pointer"
+            >
+              <Star className="w-3 h-3 text-amber-500 fill-amber-400" aria-hidden="true" />
+              <span>{params.min_rating}+ stars</span>
+              <X className="w-3 h-3 text-amber-700" />
             </button>
           )}
         </div>

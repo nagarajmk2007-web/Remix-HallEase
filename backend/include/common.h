@@ -49,6 +49,8 @@ typedef struct {
     char status[32]; /* "Available", "Maintenance", "Inactive" */
     char created_at[32];
     int photo_count;
+    double avg_rating;
+    int review_count;
 } HeHall;
 
 typedef struct {
@@ -164,6 +166,33 @@ typedef struct {
     double confirmed_revenue;
     double pending_revenue;
 } HeOwnerDashboardStats;
+
+typedef struct {
+    int id;
+    int booking_id;
+    char booking_code[32];
+    int hall_id;
+    char hall_code[24];
+    char hall_name[128];
+    int user_id;
+    char user_name[128];
+    char event_title[160];
+    char booking_date[16];
+    int rating;
+    char comment[HE_MAX_TEXT];
+    char status[16]; /* Visible, Hidden, Removed */
+    char moderation_reason[HE_MAX_STR];
+    char owner_response[HE_MAX_TEXT];
+    char owner_responded_at[32];
+    char created_at[32];
+    char updated_at[32];
+} HeHallReview;
+
+typedef struct {
+    double avg_rating;
+    int review_count;
+    int star_counts[6]; /* index 1..5 */
+} HeRatingSummary;
 
 /* Dynamic string buffer for safe JSON construction */
 typedef struct {

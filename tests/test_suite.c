@@ -7,6 +7,7 @@
 #include "maintenance.h"
 #include "admin.h"
 #include "owners.h"
+#include "reviews.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -577,6 +578,186 @@ int main(void) {
     /* Owner logout revokes OwnerSessions token */
     ASSERT_TRUE(he_owners_logout(db, ow1_tok), "Owner 1 logout succeeds");
     ASSERT_TRUE(!he_owners_verify_token(db, ow1_tok, &ow_ver), "Logged out Owner 1 token invalid");
+
+    /* ------------------------------------------------------------------ */
+    printf("[11/11] Testing Hall Rating & Review System...\n");
+    /* Re-activate Owner 2 for cross-hall review response testing */
+    ASSERT_TRUE(he_owners_set_active(db, ow2.id, 1, err, sizeof(err)) == 200,
+                "Admin re-activates Owner 2 for review tests");
+
+    /* Register a second customer account */
+    HeUser member2;
+    char member2_tok[128] = {0};
+    rc = he_users_register(db, "Kiran Rao", "kiran.rao@example.org", "+91-98450-33333",
+                           "Community Arts Circle", "MemberTwo#2026",
+                           member2_tok, sizeof(member2_tok), &member2, err, sizeof(err));
+    ASSERT_TRUE(rc == 201, "Second customer registered for review authorization tests");
+
+    /* Seed past Approved, future Approved, Pending, Rejected, Cancelled bookings directly */
+    const char *seed_rev_bks =
+        "INSERT INTO Bookings (booking_code, hall_id, user_id, event_title, event_type, attendees,"
+        "  booking_date, start_time, end_time, base_price, emergency_charge, total_price, status)"
+        " VALUES "
+        "('HE-REV-PAST1', 1, 2, 'Past Gala 1', 'Reception', 80, '2026-10-10', '10:00', '13:00', 3600, 0, 3600, 'Approved'),"
+        "('HE-REV-PAST2', 1, 3, 'Past Cultural 2', 'Cultural Performance', 100, '2026-10-15', '14:00', '17:00', 3600, 0, 3600, 'Approved'),"
+        "('HE-REV-PASTH2', 2, 2, 'Past Hall2 Workshop', 'Workshop', 30, '2026-10-18', '09:00', '12:00', 1800, 0, 1800, 'Approved'),"
+        "('HE-REV-PEND', 1, 2, 'Past Pending', 'Meeting', 20, '2026-10-12', '10:00', '12:00', 2400, 0, 2400, 'Pending'),"
+        "('HE-REV-REJ', 1, 2, 'Past Rejected', 'Meeting', 20, '2026-10-13', '10:00', '12:00', 2400, 0, 2400, 'Rejected'),"
+        "('HE-REV-CAN', 1, 2, 'Past Cancelled', 'Meeting', 20, '2026-10-14', '10:00', '12:00', 2400, 0, 2400, 'Cancelled'),"
+        "('HE-REV-FUT', 1, 2, 'Future Approved', 'Reception', 50, '2027-02-01', '10:00', '12:00', 2400, 0, 2400, 'Approved');";
+    ASSERT_TRUE(sqlite3_exec(db, seed_rev_bks, NULL, NULL, NULL) == SQLITE_OK,
+                "Seed bookings for review eligibility tests");
+
+    int id_past1 = 0, id_past2 = 0, id_pasth2 = 0, id_pend = 0, id_rej = 0, id_can = 0, id_fut = 0;
+    {
+        sqlite3_stmt *q = NULL;
+        const char *codes[] = {"HE-REV-PAST1", "HE-REV-PAST2", "HE-REV-PASTH2",
+                               "HE-REV-PEND", "HE-REV-REJ", "HE-REV-CAN", "HE-REV-FUT"};
+        int *targets[] = {&id_past1, &id_past2, &id_pasth2, &id_pend, &id_rej, &id_can, &id_fut};
+        ASSERT_TRUE(sqlite3_prepare_v2(db, "SELECT id, user_id FROM Bookings WHERE booking_code = ?1;",
+                                       -1, &q, NULL) == SQLITE_OK, "Prepare booking lookup");
+        for (int i = 0; i < 7; i++) {
+            sqlite3_reset(q);
+            sqlite3_bind_text(q, 1, codes[i], -1, SQLITE_STATIC);
+            ASSERT_TRUE(sqlite3_step(q) == SQLITE_ROW, "Found seeded booking");
+            *targets[i] = sqlite3_column_int(q, 0);
+        }
+        sqlite3_finalize(q);
+    }
+
+    /* Resolve real user IDs for member, member2, admin */
+    int uid_m1 = member.id, uid_m2 = member2.id;
+    {
+        sqlite3_stmt *u = NULL;
+        ASSERT_TRUE(sqlite3_prepare_v2(db, "UPDATE Bookings SET user_id = ?1 WHERE booking_code IN ('HE-REV-PAST1','HE-REV-PASTH2','HE-REV-PEND','HE-REV-REJ','HE-REV-CAN','HE-REV-FUT');", -1, &u, NULL) == SQLITE_OK, "Prepare u1 update");
+        sqlite3_bind_int(u, 1, uid_m1);
+        ASSERT_TRUE(sqlite3_step(u) == SQLITE_DONE, "Assign member1 bookings");
+        sqlite3_finalize(u);
+
+        ASSERT_TRUE(sqlite3_prepare_v2(db, "UPDATE Bookings SET user_id = ?1 WHERE booking_code = 'HE-REV-PAST2';", -1, &u, NULL) == SQLITE_OK, "Prepare u2 update");
+        sqlite3_bind_int(u, 1, uid_m2);
+        ASSERT_TRUE(sqlite3_step(u) == SQLITE_DONE, "Assign member2 booking");
+        sqlite3_finalize(u);
+    }
+
+    time_t now_fixed = 1798588800; /* 2026-12-30T00:00:00Z */
+    HeHallReview rv1, rv2, rv_h2, rv_tmp;
+    HeRatingSummary rsum;
+
+    /* 1. Invalid rating values rejected (400) */
+    ASSERT_TRUE(he_reviews_create_at(db, uid_m1, id_past1, 0, "Bad", now_fixed, &rv_tmp, err, sizeof(err)) == 400,
+                "Rating 0 rejected with 400");
+    ASSERT_TRUE(he_reviews_create_at(db, uid_m1, id_past1, 6, "Bad", now_fixed, &rv_tmp, err, sizeof(err)) == 400,
+                "Rating 6 rejected with 400");
+
+    /* 2. Ineligible bookings rejected (Pending, Rejected, Cancelled, Future) */
+    ASSERT_TRUE(he_reviews_create_at(db, uid_m1, id_pend, 5, "Pending", now_fixed, &rv_tmp, err, sizeof(err)) == 400,
+                "Pending booking cannot be reviewed (400)");
+    ASSERT_TRUE(he_reviews_create_at(db, uid_m1, id_rej, 5, "Rejected", now_fixed, &rv_tmp, err, sizeof(err)) == 400,
+                "Rejected booking cannot be reviewed (400)");
+    ASSERT_TRUE(he_reviews_create_at(db, uid_m1, id_can, 5, "Cancelled", now_fixed, &rv_tmp, err, sizeof(err)) == 400,
+                "Cancelled booking cannot be reviewed (400)");
+    ASSERT_TRUE(he_reviews_create_at(db, uid_m1, id_fut, 5, "Future", now_fixed, &rv_tmp, err, sizeof(err)) == 400,
+                "Future Approved booking cannot be reviewed (400)");
+
+    /* 3. Another customer cannot review someone else's booking (403) */
+    ASSERT_TRUE(he_reviews_create_at(db, uid_m2, id_past1, 1, "Fake", now_fixed, &rv_tmp, err, sizeof(err)) == 403,
+                "Customer 2 blocked from reviewing Customer 1 booking (403)");
+
+    /* 4. Eligible customer submits 5-star review -> avg 5.0, count 1 */
+    rc = he_reviews_create_at(db, uid_m1, id_past1, 5, "Excellent acoustics and clean stage.",
+                              now_fixed, &rv1, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && rv1.rating == 5 && rv1.hall_id == 1,
+                "Eligible completed booking review submitted (201)");
+    ASSERT_TRUE(he_reviews_get_hall_summary(db, 1, &rsum) && rsum.review_count == 1 &&
+                rsum.avg_rating > 4.99 && rsum.star_counts[5] == 1,
+                "Hall 1 rating summary updated to 5.0 (1 review)");
+
+    /* 5. Duplicate review for same booking rejected (409) */
+    ASSERT_TRUE(he_reviews_create_at(db, uid_m1, id_past1, 4, "Dup", now_fixed, &rv_tmp, err, sizeof(err)) == 409,
+                "Duplicate review for same booking rejected (409)");
+
+    /* 6. Second customer submits 3-star review on Hall 1 -> avg 4.0, count 2 */
+    rc = he_reviews_create_at(db, uid_m2, id_past2, 3, "Good space, parking could be smoother.",
+                              now_fixed, &rv2, err, sizeof(err));
+    ASSERT_TRUE(rc == 201, "Second customer submits review for Hall 1");
+    ASSERT_TRUE(he_reviews_get_hall_summary(db, 1, &rsum) && rsum.review_count == 2 &&
+                rsum.avg_rating > 3.99 && rsum.avg_rating < 4.01 &&
+                rsum.star_counts[5] == 1 && rsum.star_counts[3] == 1,
+                "Hall 1 rating summary updated to 4.0 (2 reviews)");
+
+    /* 7. Customer 1 submits 2-star review on Hall 2 */
+    rc = he_reviews_create_at(db, uid_m1, id_pasth2, 2, "Needs better ventilation.",
+                              now_fixed, &rv_h2, err, sizeof(err));
+    ASSERT_TRUE(rc == 201 && rv_h2.hall_id == 2, "Hall 2 review submitted");
+
+    /* 8. Unauthorized edit / delete blocked (403) */
+    ASSERT_TRUE(he_reviews_update(db, uid_m2, rv1.id, 1, "Hijack", &rv_tmp, err, sizeof(err)) == 403,
+                "Customer 2 blocked from editing Customer 1 review (403)");
+    {
+        int hid_out = 0;
+        ASSERT_TRUE(he_reviews_delete(db, uid_m2, rv1.id, &hid_out, err, sizeof(err)) == 403,
+                    "Customer 2 blocked from deleting Customer 1 review (403)");
+    }
+
+    /* 9. Search min_rating=4 and rating sort modes */
+    HeHallSearchParams rsp;
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.min_rating = 4.0;
+    strcpy(rsp.sort, "rating_desc");
+    rsp.page = 1;
+    rsp.limit = 10;
+    HeStrBuf sr_json;
+    he_strbuf_init(&sr_json, 4096);
+    ASSERT_TRUE(he_halls_search_json(db, &rsp, &sr_json, err, sizeof(err)) == 200,
+                "Search with min_rating=4 succeeds");
+    ASSERT_TRUE(strstr(sr_json.data, "HALL001") != NULL &&
+                strstr(sr_json.data, "HALL002") == NULL,
+                "min_rating=4 includes HALL001 (4.0) and excludes HALL002 (2.0)");
+    he_strbuf_free(&sr_json);
+
+    /* 10. Hall Owner isolation & response */
+    HeStrBuf rv_ow_json;
+    he_strbuf_init(&rv_ow_json, 4096);
+    ASSERT_TRUE(he_reviews_list_owner_json(db, 1, &rv_ow_json, err, sizeof(err)) == 200 &&
+                strstr(rv_ow_json.data, "Excellent acoustics") != NULL &&
+                strstr(rv_ow_json.data, "Needs better ventilation") == NULL,
+                "Owner 1 sees ONLY HALL001 reviews");
+    he_strbuf_free(&rv_ow_json);
+
+    ASSERT_TRUE(he_reviews_owner_respond(db, 2, rv1.id, "Cross-hall response", &rv_tmp, err, sizeof(err)) == 403,
+                "Owner 2 blocked from responding to HALL001 review (403)");
+    ASSERT_TRUE(he_reviews_owner_respond(db, 1, rv1.id, "Thank you for celebrating with us!", &rv_tmp, err, sizeof(err)) == 200 &&
+                strcmp(rv_tmp.owner_response, "Thank you for celebrating with us!") == 0,
+                "Owner 1 posts official response to HALL001 review");
+
+    /* 11. Admin moderation (requires reason for Hide/Remove) & visibility exclusion from avg */
+    ASSERT_TRUE(he_reviews_admin_moderate(db, rv2.id, "Hidden", "", &rv_tmp, err, sizeof(err)) == 400,
+                "Admin hiding review without reason rejected (400)");
+    ASSERT_TRUE(he_reviews_admin_moderate(db, rv2.id, "Hidden", "Pending verification", &rv_tmp, err, sizeof(err)) == 200,
+                "Admin hides review with recorded reason");
+    ASSERT_TRUE(he_reviews_get_hall_summary(db, 1, &rsum) && rsum.review_count == 1 &&
+                rsum.avg_rating > 4.99,
+                "Hidden review excluded from public average (back to 5.0)");
+    ASSERT_TRUE(he_reviews_admin_moderate(db, rv2.id, "Visible", "Verified genuine", &rv_tmp, err, sizeof(err)) == 200,
+                "Admin restores hidden review");
+    ASSERT_TRUE(he_reviews_get_hall_summary(db, 1, &rsum) && rsum.review_count == 2 &&
+                rsum.avg_rating > 3.99 && rsum.avg_rating < 4.01,
+                "Restored review included in average (4.0)");
+
+    /* 12. Edit & Delete update averages accurately */
+    ASSERT_TRUE(he_reviews_update(db, uid_m2, rv2.id, 5, "Updated after follow-up!", &rv_tmp, err, sizeof(err)) == 200,
+                "Customer 2 edits review rating from 3 to 5");
+    ASSERT_TRUE(he_reviews_get_hall_summary(db, 1, &rsum) && rsum.review_count == 2 &&
+                rsum.avg_rating > 4.99,
+                "Hall 1 average recalculated to 5.0 after edit");
+    {
+        int hid_out = 0;
+        ASSERT_TRUE(he_reviews_delete(db, uid_m2, rv2.id, &hid_out, err, sizeof(err)) == 200 && hid_out == 1,
+                    "Customer 2 deletes own review");
+    }
+    ASSERT_TRUE(he_reviews_get_hall_summary(db, 1, &rsum) && rsum.review_count == 1,
+                "Hall 1 count recalculated to 1 after delete");
 
     he_db_close(db);
     unlink(test_db);

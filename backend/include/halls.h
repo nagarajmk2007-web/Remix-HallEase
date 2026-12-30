@@ -15,6 +15,7 @@ typedef struct {
     char pin_code[16];
     double min_price;
     double max_price;
+    double min_rating;
     char price_basis[16];       /* "day" (default) or "hour" */
     int min_capacity;
     int max_capacity;

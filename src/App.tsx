@@ -20,10 +20,13 @@ import {
   Mic,
   MonitorPlay,
   Music,
+  Pencil,
   Phone,
   Snowflake,
   Sparkles,
+  Star,
   Sun,
+  Trash2,
   Users,
   UtensilsCrossed,
   Video,
@@ -34,6 +37,7 @@ import {
 } from 'lucide-react';
 import { ApiError, HallEaseAPI, setAuthToken } from './api';
 import { AdminOwnersView } from './components/AdminOwnersView';
+import { AdminReviewsView } from './components/AdminReviewsView';
 import { AppShell } from './components/AppShell';
 import { AuthPageView, ProfileView } from './components/AuthViews';
 import { CalendarPanel } from './components/CalendarPanel';
@@ -52,7 +56,9 @@ import {
   MaintenanceModal,
 } from './components/Modals';
 import { OwnerPortalView } from './components/OwnerPortalView';
+import { ReviewModal } from './components/ReviewModal';
 import { SearchFilterBar } from './components/SearchFilterBar';
+import { formatReviewDate, RatingDistributionBars, StarDisplay } from './components/StarRating';
 import { StatusLabel } from './components/StatusLabel';
 import { buildUrlForView, parseLocationToRoute } from './routes';
 import type {
@@ -62,11 +68,14 @@ import type {
   Booking,
   CalendarData,
   DashboardStats,
+  EligibleReviewBooking,
   EmergencySettings,
   Hall,
   HallFilterOptions,
   HallOwner,
   HallPhoto,
+  HallReview,
+  HallReviewsResponse,
   HallSearchParams,
   HallSortOption,
   Maintenance,
@@ -111,6 +120,7 @@ const DEFAULT_SEARCH_PARAMS: HallSearchParams = {
   facilities: [],
   event_date: '',
   available_only: false,
+  min_rating: '',
   sort: 'default',
   page: 1,
   limit: 6,
@@ -143,6 +153,7 @@ const VIEW_BREADCRUMBS: Record<AppView, string> = {
   'admin-bookings': 'Administration / Booking Requests',
   'admin-halls': 'Administration / Manage Halls',
   'admin-owners': 'Administration / Hall Owners',
+  'admin-reviews': 'Administration / Ratings & Reviews',
   'admin-maintenance': 'Administration / Maintenance Schedule',
   'admin-users': 'Administration / User Directory',
 };
@@ -252,6 +263,25 @@ function HallCard({
             <Users className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
             <span>{hall.capacity} guests</span>
           </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 text-xs">
+          {(hall.review_count ?? 0) > 0 ? (
+            <>
+              <StarDisplay rating={hall.avg_rating ?? 0} size="xs" />
+              <span className="font-semibold text-slate-900 tabular">
+                {(hall.avg_rating ?? 0).toFixed(1)}
+              </span>
+              <span className="text-slate-500 tabular">
+                ({hall.review_count} {hall.review_count === 1 ? 'review' : 'reviews'})
+              </span>
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-slate-400">
+              <Star className="w-3.5 h-3.5 text-slate-300" aria-hidden="true" />
+              <span>No reviews yet</span>
+            </span>
+          )}
         </div>
 
         {searchedDate && canBook && (
@@ -379,6 +409,20 @@ export default function App() {
   const [myBookings, setMyBookings] = useState<Booking[]>([]);
   const [myBookingsFilter, setMyBookingsFilter] = useState('');
 
+  /* Ratings & Reviews state */
+  const [hallReviews, setHallReviews] = useState<HallReviewsResponse | null>(null);
+  const [myReviews, setMyReviews] = useState<HallReview[]>([]);
+  const [eligibleBookings, setEligibleBookings] = useState<EligibleReviewBooking[]>([]);
+  const [reviewModalTarget, setReviewModalTarget] = useState<{
+    bookingId: number;
+    bookingCode: string;
+    hallName: string;
+    hallCode?: string;
+    eventTitle: string;
+    eventDate: string;
+    existingReview?: HallReview | null;
+  } | null>(null);
+
   /* Admin state */
   const [adminStats, setAdminStats] = useState<DashboardStats | null>(null);
   const [adminProfile, setAdminProfile] = useState<AdminProfile | null>(null);
@@ -438,6 +482,10 @@ export default function App() {
       setAvailState(null);
       setEmergencyAcknowledged(false);
       setMyBookings([]);
+      setHallReviews(null);
+      setMyReviews([]);
+      setEligibleBookings([]);
+      setReviewModalTarget(null);
       setAdminStats(null);
       setAdminProfile(null);
       setEmergencySettings(null);
@@ -525,6 +573,25 @@ export default function App() {
     }
   }, [handleSessionError]);
 
+  const loadHallReviews = useCallback(async (hallId: number) => {
+    try {
+      const revData = await HallEaseAPI.getHallReviews(hallId);
+      setHallReviews(revData);
+    } catch {
+      setHallReviews(null);
+    }
+  }, []);
+
+  const loadMyReviews = useCallback(async () => {
+    try {
+      const res = await HallEaseAPI.getMyReviews();
+      setMyReviews(res.reviews || []);
+      setEligibleBookings(res.eligible_bookings || []);
+    } catch {
+      // Ignore if not a customer account or session invalidated elsewhere
+    }
+  }, []);
+
   const loadHallDetail = useCallback(
     async (hallId: number, month: string) => {
       try {
@@ -532,6 +599,10 @@ export default function App() {
         setCalendarData(data);
         setHallPhotos(data.photos || []);
         setBkAttendees((prev) => Math.min(prev || 50, data.hall.capacity));
+        loadHallReviews(hallId);
+        if (user?.role === 'user') {
+          loadMyReviews();
+        }
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           clearClientSession('Please sign in to continue.');
@@ -541,7 +612,7 @@ export default function App() {
         setView('halls');
       }
     },
-    [clearClientSession, pushToast]
+    [clearClientSession, loadHallReviews, loadMyReviews, pushToast, user?.role]
   );
 
   const loadMyBookings = useCallback(
@@ -549,11 +620,14 @@ export default function App() {
       try {
         const data = await HallEaseAPI.myBookings(statusFilter);
         setMyBookings(data.bookings || []);
+        if (user?.role === 'user') {
+          loadMyReviews();
+        }
       } catch (err) {
         handleSessionError(err, 'Failed to load bookings.');
       }
     },
-    [handleSessionError]
+    [handleSessionError, loadMyReviews, user?.role]
   );
 
   const loadAdminDashboard = useCallback(async () => {
@@ -1175,6 +1249,9 @@ export default function App() {
               className="min-h-[40px] px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white text-slate-900 cursor-pointer"
             >
               <option value="default">Relevance / Default</option>
+              <option value="rating_desc">Highest Rated</option>
+              <option value="rating_asc">Lowest Rated</option>
+              <option value="reviews_desc">Most Reviewed</option>
               <option value="price_asc">Price: Low to High</option>
               <option value="price_desc">Price: High to Low</option>
               <option value="capacity_desc">Seating Capacity</option>
@@ -1414,7 +1491,38 @@ export default function App() {
             </div>
           </div>
 
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">{h.name}</h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+              {h.name}
+            </h1>
+            {h.hall_code && (
+              <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold tabular">
+                {h.hall_code}
+              </span>
+            )}
+          </div>
+          {(() => {
+            const avg = hallReviews ? hallReviews.avg_rating : h.avg_rating ?? 0;
+            const count = hallReviews ? hallReviews.review_count : h.review_count ?? 0;
+            return (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+                <a
+                  href="#hall-ratings-section"
+                  className="inline-flex items-center gap-1.5 text-slate-900 hover:text-teal-700 transition-colors"
+                >
+                  <StarDisplay rating={avg} size="sm" />
+                  <span className="font-semibold tabular">
+                    {count > 0 ? `${avg.toFixed(1)} / 5` : 'No ratings yet'}
+                  </span>
+                </a>
+                {count > 0 && (
+                  <span className="text-slate-500 text-xs tabular">
+                    Based on {count} customer {count === 1 ? 'review' : 'reviews'}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 mt-2">
             <span className="inline-flex items-center gap-1 text-slate-700 font-medium">
               <MapPin className="w-3.5 h-3.5 text-teal-700 shrink-0" aria-hidden="true" />
@@ -1589,6 +1697,193 @@ export default function App() {
                   </div>
                 </div>
               </div>
+            </section>
+
+            {/* Ratings & Reviews Section */}
+            <section
+              id="hall-ratings-section"
+              className="bg-white border border-slate-200 rounded-xl p-6"
+            >
+              {(() => {
+                const avg = hallReviews ? hallReviews.avg_rating : h.avg_rating ?? 0;
+                const count = hallReviews ? hallReviews.review_count : h.review_count ?? 0;
+                const dist = hallReviews?.distribution ?? { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+                const reviewsList = hallReviews?.reviews ?? [];
+                const eligibleForHall =
+                  user?.role === 'user'
+                    ? eligibleBookings.find((eb) => eb.hall_id === h.id) || null
+                    : null;
+
+                return (
+                  <>
+                    <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-200">
+                      <div>
+                        <h2 className="text-lg font-semibold text-slate-900">
+                          Ratings &amp; Reviews
+                          {h.hall_code ? ` — ${h.hall_code}` : ''}
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Verified reviews submitted by customers after completing their events.
+                        </p>
+                      </div>
+                      {eligibleForHall && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReviewModalTarget({
+                              bookingId: eligibleForHall.booking_id,
+                              bookingCode: eligibleForHall.booking_code,
+                              hallName: h.name,
+                              hallCode: h.hall_code,
+                              eventTitle: eligibleForHall.event_title,
+                              eventDate: eligibleForHall.booking_date,
+                              existingReview: null,
+                            })
+                          }
+                          className="min-h-[36px] px-3.5 py-1.5 rounded-md bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Star className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Write a Review</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="mt-5 grid grid-cols-1 sm:grid-cols-[190px_1fr] gap-5 items-center">
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center">
+                        <div className="text-3xl font-bold text-slate-900 tabular">
+                          {count > 0 ? avg.toFixed(1) : '—'}
+                          <span className="text-base font-medium text-slate-400"> / 5</span>
+                        </div>
+                        <div className="mt-1.5 flex justify-center">
+                          <StarDisplay rating={avg} size="md" />
+                        </div>
+                        <div className="mt-1.5 text-xs text-slate-600 tabular">
+                          Based on {count} customer {count === 1 ? 'review' : 'reviews'}
+                        </div>
+                      </div>
+                      <RatingDistributionBars distribution={dist} total={count} />
+                    </div>
+
+                    <div className="mt-6 pt-5 border-t border-slate-200 flex flex-col gap-4">
+                      {reviewsList.length === 0 ? (
+                        <p className="text-sm text-slate-500 text-center py-4">
+                          No customer reviews yet for this hall. Completed bookings can leave the
+                          first review.
+                        </p>
+                      ) : (
+                        reviewsList.map((rev) => {
+                          const isOwn = user?.role === 'user' && rev.user_id === user.id;
+                          return (
+                            <article
+                              key={rev.id}
+                              className="p-4 rounded-lg border border-slate-200 bg-white flex flex-col gap-2.5"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-sm font-semibold text-slate-900">
+                                      {rev.user_name || 'Verified Customer'}
+                                    </span>
+                                    <span className="text-[11px] font-medium text-teal-800 bg-teal-50 px-2 py-0.5 rounded">
+                                      Verified Booking
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                                    <StarDisplay rating={rev.rating} size="xs" />
+                                    <span className="font-semibold text-slate-800 tabular">
+                                      {rev.rating} / 5
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{formatReviewDate(rev.created_at)}</span>
+                                  </div>
+                                </div>
+
+                                {isOwn && (
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReviewModalTarget({
+                                          bookingId: rev.booking_id,
+                                          bookingCode: rev.booking_code,
+                                          hallName: h.name,
+                                          hallCode: h.hall_code,
+                                          eventTitle: rev.event_title || 'Completed Event',
+                                          eventDate: rev.booking_date || '',
+                                          existingReview: rev,
+                                        })
+                                      }
+                                      className="min-h-[30px] px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-100 inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Pencil className="w-3 h-3" aria-hidden="true" />
+                                      <span>Edit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setConfirmTarget({
+                                          title: 'Delete Review',
+                                          message:
+                                            'Are you sure you want to delete your review? This will update the hall rating average immediately.',
+                                          confirmLabel: 'Delete Review',
+                                          onConfirm: async () => {
+                                            const res = await HallEaseAPI.deleteReview(rev.id);
+                                            pushToast('Your review has been deleted.', 'success');
+                                            await Promise.all([loadHallReviews(h.id), loadMyReviews()]);
+                                            setHalls((prev) =>
+                                              prev.map((x) =>
+                                                x.id === h.id
+                                                  ? {
+                                                      ...x,
+                                                      avg_rating: res.avg_rating,
+                                                      review_count: res.review_count,
+                                                    }
+                                                  : x
+                                              )
+                                            );
+                                          },
+                                        })
+                                      }
+                                      className="min-h-[30px] px-2.5 py-1 rounded border border-red-200 bg-white text-red-700 text-xs font-medium hover:bg-red-50 inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                      <span>Delete</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {rev.comment && (
+                                <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
+                                  {rev.comment}
+                                </p>
+                              )}
+
+                              {rev.owner_response && (
+                                <div className="mt-1 p-3 rounded-lg bg-amber-50/70 border border-amber-200/80">
+                                  <div className="flex items-center justify-between gap-2 mb-0.5">
+                                    <span className="text-[11px] font-semibold text-amber-900">
+                                      Response from Hall Management
+                                    </span>
+                                    {rev.owner_responded_at && (
+                                      <span className="text-[11px] text-slate-500">
+                                        {formatReviewDate(rev.owner_responded_at)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">
+                                    {rev.owner_response}
+                                  </p>
+                                </div>
+                              )}
+                            </article>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </section>
           </div>
 
@@ -1967,70 +2262,160 @@ export default function App() {
                 </tr>
               </thead>
               <tbody>
-                {myBookings.map((b) => (
-                  <tr key={b.id} className="border-b border-slate-200 last:border-b-0 hover:bg-slate-50">
-                    <td className="py-2.5 px-3.5 tabular text-xs">{b.booking_code}</td>
-                    <td className="py-2.5 px-3.5">
-                      <strong className="font-semibold text-slate-900">{b.hall_name}</strong>
-                      <div className="text-xs text-slate-500">{b.hall_location}</div>
-                    </td>
-                    <td className="py-2.5 px-3.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span>{b.event_title}</span>
-                        {b.is_emergency && <StatusLabel status="Emergency Booking" />}
-                      </div>
-                      {b.admin_remarks && (
-                        <div className="text-xs text-slate-500">Note: {b.admin_remarks}</div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3.5 tabular text-xs">{b.booking_date}</td>
-                    <td className="py-2.5 px-3.5 tabular text-xs">
-                      {b.start_time}–{b.end_time}
-                    </td>
-                    <td className="py-2.5 px-3.5 tabular text-right">
-                      <div className="font-semibold text-slate-900">{formatMoney(b.total_price)}</div>
-                      {b.is_emergency && (
-                        <div className="text-[11px] text-amber-800">
-                          {formatMoney(b.base_price)} + {formatMoney(b.emergency_charge)} emergency
+                {myBookings.map((b) => {
+                  const existingReview = myReviews.find((r) => r.booking_id === b.id) || null;
+                  const canRate =
+                    user.role === 'user' &&
+                    !existingReview &&
+                    eligibleBookings.some((eb) => eb.booking_id === b.id);
+                  return (
+                    <tr key={b.id} className="border-b border-slate-200 last:border-b-0 hover:bg-slate-50">
+                      <td className="py-2.5 px-3.5 tabular text-xs">{b.booking_code}</td>
+                      <td className="py-2.5 px-3.5">
+                        <strong className="font-semibold text-slate-900">{b.hall_name}</strong>
+                        <div className="text-xs text-slate-500">{b.hall_location}</div>
+                      </td>
+                      <td className="py-2.5 px-3.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{b.event_title}</span>
+                          {b.is_emergency && <StatusLabel status="Emergency Booking" />}
                         </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3.5">
-                      <StatusLabel status={b.status} />
-                    </td>
-                    <td className="py-2.5 px-3.5">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setConfirmationBooking(b)}
-                          className="min-h-[32px] px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-900 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
-                        >
-                          Record
-                        </button>
-                        {(b.status === 'Pending' || b.status === 'Approved') && (
+                        {b.admin_remarks && (
+                          <div className="text-xs text-slate-500">Note: {b.admin_remarks}</div>
+                        )}
+                        {existingReview && (
+                          <div className="mt-1 flex items-center gap-1.5 text-xs text-slate-600">
+                            <StarDisplay rating={existingReview.rating} size="xs" />
+                            <span className="tabular font-semibold text-slate-800">
+                              {existingReview.rating}/5
+                            </span>
+                            {existingReview.status !== 'Visible' && (
+                              <span className="text-[11px] text-amber-800">
+                                ({existingReview.status})
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3.5 tabular text-xs">{b.booking_date}</td>
+                      <td className="py-2.5 px-3.5 tabular text-xs">
+                        {b.start_time}–{b.end_time}
+                      </td>
+                      <td className="py-2.5 px-3.5 tabular text-right">
+                        <div className="font-semibold text-slate-900">{formatMoney(b.total_price)}</div>
+                        {b.is_emergency && (
+                          <div className="text-[11px] text-amber-800">
+                            {formatMoney(b.base_price)} + {formatMoney(b.emergency_charge)} emergency
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3.5">
+                        <StatusLabel status={b.status} />
+                      </td>
+                      <td className="py-2.5 px-3.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() =>
-                              setConfirmTarget({
-                                title: 'Cancel Reservation',
-                                message: `Are you sure you want to cancel booking ${b.booking_code}? This immediately frees the time slot for other community members.`,
-                                confirmLabel: 'Confirm Cancellation',
-                                onConfirm: async () => {
-                                  await HallEaseAPI.cancelBooking(b.id);
-                                  pushToast(`Booking ${b.booking_code} cancelled.`, 'success');
-                                  await loadMyBookings(myBookingsFilter);
-                                },
-                              })
-                            }
-                            className="min-h-[32px] px-2.5 py-1 rounded border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 cursor-pointer"
+                            onClick={() => setConfirmationBooking(b)}
+                            className="min-h-[32px] px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-900 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
                           >
-                            Cancel
+                            Record
                           </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {canRate && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReviewModalTarget({
+                                  bookingId: b.id,
+                                  bookingCode: b.booking_code,
+                                  hallName: b.hall_name,
+                                  hallCode: b.hall_code,
+                                  eventTitle: b.event_title,
+                                  eventDate: b.booking_date,
+                                  existingReview: null,
+                                })
+                              }
+                              className="min-h-[32px] px-2.5 py-1 rounded bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Star className="w-3 h-3" aria-hidden="true" />
+                              <span>Rate &amp; Review</span>
+                            </button>
+                          )}
+                          {existingReview && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReviewModalTarget({
+                                    bookingId: b.id,
+                                    bookingCode: b.booking_code,
+                                    hallName: b.hall_name,
+                                    hallCode: b.hall_code,
+                                    eventTitle: b.event_title,
+                                    eventDate: b.booking_date,
+                                    existingReview,
+                                  })
+                                }
+                                className="min-h-[32px] px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+                              >
+                                Edit Review
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmTarget({
+                                    title: 'Delete Review',
+                                    message: `Delete your review for ${b.hall_name} (${b.booking_code})?`,
+                                    confirmLabel: 'Delete Review',
+                                    onConfirm: async () => {
+                                      const res = await HallEaseAPI.deleteReview(existingReview.id);
+                                      pushToast('Your review has been deleted.', 'success');
+                                      await loadMyReviews();
+                                      setHalls((prev) =>
+                                        prev.map((x) =>
+                                          x.id === b.hall_id
+                                            ? {
+                                                ...x,
+                                                avg_rating: res.avg_rating,
+                                                review_count: res.review_count,
+                                              }
+                                            : x
+                                        )
+                                      );
+                                    },
+                                  })
+                                }
+                                className="min-h-[32px] px-2.5 py-1 rounded border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 cursor-pointer"
+                              >
+                                Delete Review
+                              </button>
+                            </>
+                          )}
+                          {(b.status === 'Pending' || b.status === 'Approved') && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmTarget({
+                                  title: 'Cancel Reservation',
+                                  message: `Are you sure you want to cancel booking ${b.booking_code}? This immediately frees the time slot for other community members.`,
+                                  confirmLabel: 'Confirm Cancellation',
+                                  onConfirm: async () => {
+                                    await HallEaseAPI.cancelBooking(b.id);
+                                    pushToast(`Booking ${b.booking_code} cancelled.`, 'success');
+                                    await loadMyBookings(myBookingsFilter);
+                                  },
+                                })
+                              }
+                              className="min-h-[32px] px-2.5 py-1 rounded border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -3005,6 +3390,8 @@ export default function App() {
           {view === 'admin-bookings' && renderAdminBookingsView()}
           {view === 'admin-halls' && renderAdminHallsView()}
           {view === 'admin-owners' && <AdminOwnersView pushToast={pushToast} />}
+          {view === 'admin-reviews' &&
+            (isAdmin ? <AdminReviewsView pushToast={pushToast} /> : renderAdminGuard())}
           {view === 'admin-maintenance' && renderAdminMaintenanceView()}
           {view === 'admin-users' && renderAdminUsersView()}
         </AppShell>
@@ -3129,6 +3516,41 @@ export default function App() {
           confirmLabel={confirmTarget.confirmLabel}
           onClose={() => setConfirmTarget(null)}
           onConfirm={confirmTarget.onConfirm}
+        />
+      )}
+
+      {reviewModalTarget && (
+        <ReviewModal
+          bookingId={reviewModalTarget.bookingId}
+          bookingCode={reviewModalTarget.bookingCode}
+          hallName={reviewModalTarget.hallName}
+          hallCode={reviewModalTarget.hallCode}
+          eventTitle={reviewModalTarget.eventTitle}
+          eventDate={reviewModalTarget.eventDate}
+          existingReview={reviewModalTarget.existingReview}
+          onClose={() => setReviewModalTarget(null)}
+          onSaved={async (savedReview, avgRating, reviewCount, isEdit) => {
+            setReviewModalTarget(null);
+            pushToast(
+              isEdit
+                ? 'Your review has been updated successfully.'
+                : 'Thank you! Your review has been submitted.',
+              'success'
+            );
+            setHalls((prev) =>
+              prev.map((x) =>
+                x.id === savedReview.hall_id
+                  ? { ...x, avg_rating: avgRating, review_count: reviewCount }
+                  : x
+              )
+            );
+            await Promise.all([
+              loadMyReviews(),
+              view === 'hall-detail' && selectedHallId === savedReview.hall_id
+                ? loadHallReviews(savedReview.hall_id)
+                : Promise.resolve(),
+            ]);
+          }}
         />
       )}
     </>
